@@ -20,6 +20,27 @@ import {
 } from 'lucide-react';
 import { getTodayString } from '../utils/date';
 
+const CABANG_OPTIONS = [
+  'Pusat',
+  'Gemolong',
+  'Gondang',
+  'Kalijambe',
+  'Karangmalang',
+  'Kedawung',
+  'Masaran',
+  'Miri',
+  'Plupuh',
+  'Sambirejo',
+  'Sambungmacan',
+  'Sidoharjo',
+  'Sragen',
+  'Sukodono',
+  'Sumberlawang',
+  'Tangen',
+  'Tanon',
+  'Masaran 2'
+];
+
 export const TargetCanvasing = ({ user }) => {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -37,7 +58,7 @@ export const TargetCanvasing = ({ user }) => {
   const [editingId, setEditingId] = useState(null);
   const [formData, setFormData] = useState({
     nama_marketing: '',
-    cabang: 'Cabang Utama Bandung',
+    cabang: 'Pusat',
     periode_bulan: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,
     target_nasabah: '',
     target_nominal: '',
@@ -100,7 +121,7 @@ export const TargetCanvasing = ({ user }) => {
     setEditingId(null);
     setFormData({
       nama_marketing: '',
-      cabang: 'Cabang Utama Bandung',
+      cabang: 'Pusat',
       periode_bulan: `${tahun}-${String(bulan).padStart(2, '0')}-01`,
       target_nasabah: '',
       target_nominal: '',
@@ -116,7 +137,7 @@ export const TargetCanvasing = ({ user }) => {
     const dateFormatted = item.periode_bulan ? item.periode_bulan.substring(0, 10) : `${tahun}-${String(bulan).padStart(2, '0')}-01`;
     setFormData({
       nama_marketing: item.nama_marketing || '',
-      cabang: item.cabang || 'Cabang Utama Bandung',
+      cabang: item.cabang || 'Pusat',
       periode_bulan: dateFormatted,
       target_nasabah: item.target_nasabah || '',
       target_nominal: item.target_nominal || '',
@@ -501,14 +522,19 @@ export const TargetCanvasing = ({ user }) => {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Cabang <span className="text-rose-500">*</span>
               </label>
-              <input
-                type="text"
-                placeholder="Contoh: Cabang Utama Bandung"
+              <select
                 value={formData.cabang}
                 onChange={(e) => setFormData({ ...formData, cabang: e.target.value })}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none focus:ring-2 focus:ring-sky-500"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none focus:ring-2 focus:ring-sky-500 bg-white font-medium"
                 required
-              />
+              >
+                <option value="">-- Pilih Cabang --</option>
+                {CABANG_OPTIONS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
