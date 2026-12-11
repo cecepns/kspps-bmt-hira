@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { Printer, Calendar, FileSpreadsheet, Download } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getTodayString, formatDateDisplay } from '../utils/date';
+import { DENOMINATION_LIST } from '../utils/pecahan';
 
 export const RekapLaporan = () => {
   const [activeTab, setActiveTab] = useState('harian');
@@ -220,11 +221,33 @@ export const RekapLaporan = () => {
         { KETERANGAN: 'KOLEKTOR', KAS_MASUK: rekapHarianData?.laporan_kas?.kolektor || 0, KAS_KELUAR: 0 },
         { KETERANGAN: 'SIRELA', KAS_MASUK: rekapHarianData?.laporan_kas?.penerimaan_sibela || 0, KAS_KELUAR: rekapHarianData?.laporan_kas?.pengeluaran_sibela || 0 },
         { KETERANGAN: 'PINJAMAN', KAS_MASUK: 0, KAS_KELUAR: rekapHarianData?.laporan_kas?.pengeluaran_pinjaman || 0 },
+        { KETERANGAN: 'BIAYA OPERASIONAL', KAS_MASUK: 0, KAS_KELUAR: rekapHarianData?.laporan_kas?.pengeluaran_operasional || 0 },
+        { KETERANGAN: 'LAIN-LAIN', KAS_MASUK: rekapHarianData?.laporan_kas?.penerimaan_lain || 0, KAS_KELUAR: rekapHarianData?.laporan_kas?.pengeluaran_lain || 0 },
         { KETERANGAN: 'TOTAL', KAS_MASUK: rekapHarianData?.laporan_kas?.total_kas_masuk || 0, KAS_KELUAR: rekapHarianData?.laporan_kas?.total_kas_keluar || 0 },
         { KETERANGAN: 'KAS DISETOR (PECAHAN TUNAI)', KAS_MASUK: rekapHarianData?.rincian_pecahan?.jumlah_total || 0, KAS_KELUAR: 0 }
       ];
       const wsKas = XLSX.utils.json_to_sheet(kasInfo);
       XLSX.utils.book_append_sheet(workbook, wsKas, 'Laporan Kas');
+
+      // 6. Rincian Pecahan Uang Tunai Sheet
+      const pecahanData = rekapHarianData?.rincian_pecahan || {};
+      const pecahanRows = DENOMINATION_LIST.map((d) => {
+        const qty = Number(pecahanData[d.key] || 0);
+        return {
+          RINCIAN: d.type,
+          PECAHAN: d.label,
+          JUMLAH_LEMBAR_KOIN: qty,
+          TOTAL_RP: qty * d.value
+        };
+      });
+      pecahanRows.push({
+        RINCIAN: 'TOTAL',
+        PECAHAN: 'JUMLAH TOTAL KAS DISETOR',
+        JUMLAH_LEMBAR_KOIN: '',
+        TOTAL_RP: Number(pecahanData.jumlah_total || 0)
+      });
+      const wsPecahan = XLSX.utils.json_to_sheet(pecahanRows);
+      XLSX.utils.book_append_sheet(workbook, wsPecahan, 'Rincian Pecahan Kas');
 
       XLSX.writeFile(workbook, `Rekap_Harian_BMT_Hira_${tanggal}.xlsx`);
     } else if (activeTab === 'mingguan') {
@@ -735,6 +758,7 @@ export const RekapLaporan = () => {
                     <div className="flex justify-between"><span>1. KAS KANTOR</span><span className="font-bold">{formatRupiah(rekapHarianData?.laporan_kas?.kas_kantor)}</span></div>
                     <div className="flex justify-between"><span>2. KOLEKTOR</span><span className="font-bold">{formatRupiah(rekapHarianData?.laporan_kas?.kolektor)}</span></div>
                     <div className="flex justify-between"><span>3. SIRELA</span><span className="font-bold">{formatRupiah(rekapHarianData?.laporan_kas?.penerimaan_sibela)}</span></div>
+                    <div className="flex justify-between"><span>4. LAIN-LAIN</span><span className="font-bold">{formatRupiah(rekapHarianData?.laporan_kas?.penerimaan_lain)}</span></div>
                     <div className="flex justify-between border-t pt-1 font-bold"><span>TOTAL KAS MASUK</span><span>{formatRupiah(rekapHarianData?.laporan_kas?.total_kas_masuk)}</span></div>
                   </div>
                 </div>
@@ -744,13 +768,56 @@ export const RekapLaporan = () => {
                   <div className="p-2 space-y-1">
                     <div className="flex justify-between"><span>1. SIRELA</span><span className="font-bold">{formatRupiah(rekapHarianData?.laporan_kas?.pengeluaran_sibela)}</span></div>
                     <div className="flex justify-between"><span>2. PINJAMAN</span><span className="font-bold">{formatRupiah(rekapHarianData?.laporan_kas?.pengeluaran_pinjaman)}</span></div>
+                    <div className="flex justify-between"><span>3. BIAYA OPERASIONAL</span><span className="font-bold">{formatRupiah(rekapHarianData?.laporan_kas?.pengeluaran_operasional)}</span></div>
+                    <div className="flex justify-between"><span>4. LAIN-LAIN</span><span className="font-bold">{formatRupiah(rekapHarianData?.laporan_kas?.pengeluaran_lain)}</span></div>
                     <div className="flex justify-between border-t pt-1 font-bold"><span>TOTAL KAS KELUAR</span><span>{formatRupiah(rekapHarianData?.laporan_kas?.total_kas_keluar)}</span></div>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* 7. KAS DISETOR & LEGAL TANDA TANGAN */}
+            {/* 7. RINCIAN PECAHAN UANG TUNAI (KAS DISETOR) */}
+            <div>
+              <h3 className="font-bold text-slate-800 uppercase tracking-wider mb-2 bg-slate-100 p-2 rounded border border-slate-200">
+                KAS DISETOR (RINCIAN PECAHAN UANG TUNAI)
+              </h3>
+              <div className="overflow-x-auto border border-slate-300 rounded">
+                <table className="w-full border-collapse text-left min-w-[400px]">
+                  <thead className="bg-slate-50 text-slate-700 font-bold uppercase">
+                    <tr>
+                      <th className="border-b border-r border-slate-300 p-2">RINCIAN</th>
+                      <th className="border-b border-r border-slate-300 p-2">PECAHAN</th>
+                      <th className="border-b border-r border-slate-300 p-2 text-center">JUMLAH (LEMBAR/KOIN)</th>
+                      <th className="border-b border-slate-300 p-2 text-right">TOTAL (Rp)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {DENOMINATION_LIST.map((item) => {
+                      const qty = Number(rekapHarianData?.rincian_pecahan?.[item.key] || 0);
+                      const subtotal = qty * item.value;
+                      return (
+                        <tr key={item.key} className="border-b border-slate-200 last:border-b-0">
+                          <td className="border-r border-slate-200 p-2 text-[11px] font-semibold text-slate-500 uppercase">{item.type}</td>
+                          <td className="border-r border-slate-200 p-2 font-bold text-slate-800">{item.label}</td>
+                          <td className="border-r border-slate-200 p-2 text-center font-mono font-bold text-slate-700">{qty}</td>
+                          <td className="p-2 text-right font-mono font-bold text-slate-800">{formatRupiah(subtotal)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot className="bg-amber-50/80 border-t-2 border-amber-300 font-black">
+                    <tr>
+                      <td colSpan={3} className="p-2.5 text-amber-900 uppercase">JUMLAH TOTAL KAS DISETOR</td>
+                      <td className="p-2.5 text-right text-sm text-amber-800 font-mono">
+                        {formatRupiah(rekapHarianData?.rincian_pecahan?.jumlah_total || 0)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+
+            {/* 8. KAS DISETOR & LEGAL TANDA TANGAN */}
             <div className="pt-4 border-t border-slate-300 flex flex-col sm:flex-row justify-between items-center sm:items-end gap-6">
               <div>
                 <p className="font-bold text-slate-800 text-center sm:text-left">KAS DISETOR TOTAL: <span className="text-sm font-black text-sky-700">{formatRupiah(rekapHarianData?.rincian_pecahan?.jumlah_total || 0)}</span></p>

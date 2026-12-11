@@ -384,18 +384,36 @@ app.get('/api/nasabah', authMiddleware, async (req, res) => {
 
 app.post('/api/nasabah', authMiddleware, async (req, res) => {
   const { no_rek, nama, alamat, no_hp, titik_koordinat } = req.body;
-  if (!no_rek || !nama || !alamat) {
+  const cleanNoRek = no_rek ? String(no_rek).trim() : '';
+  const cleanNama = nama ? String(nama).trim() : '';
+  const cleanAlamat = alamat ? String(alamat).trim() : '';
+
+  if (!cleanNoRek || !cleanNama || !cleanAlamat) {
     return res.status(400).json({ success: false, message: 'No. Rekening, Nama, dan Alamat wajib diisi' });
   }
 
   try {
+    const [existing] = await pool.query('SELECT id, nama FROM nasabah WHERE no_rek = ? LIMIT 1', [cleanNoRek]);
+    if (existing.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `No. Rekening "${cleanNoRek}" sudah terdaftar atas nama "${existing[0].nama}". Silakan gunakan No. Rekening lain atau edit data yang sudah ada.`
+      });
+    }
+
     const [resDb] = await pool.query(
       'INSERT INTO nasabah (no_rek, nama, alamat, no_hp, titik_koordinat) VALUES (?, ?, ?, ?, ?)',
-      [no_rek, nama, alamat, no_hp || '', titik_koordinat || '']
+      [cleanNoRek, cleanNama, cleanAlamat, no_hp || '', titik_koordinat || '']
     );
-    return res.json({ success: true, message: 'Nasabah berhasil ditambahkan', id: resDb.insertId });
+    return res.json({ success: true, message: 'Anggota berhasil ditambahkan', id: resDb.insertId });
   } catch (err) {
     console.error('Nasabah Create Error:', err);
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({
+        success: false,
+        message: `No. Rekening "${cleanNoRek}" sudah terdaftar di sistem.`
+      });
+    }
     return res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -458,15 +476,58 @@ app.post('/api/nasabah/import-batch', authMiddleware, async (req, res) => {
 app.put('/api/nasabah/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   const { no_rek, nama, alamat, no_hp, status, titik_koordinat } = req.body;
+  const cleanNoRek = no_rek ? String(no_rek).trim() : '';
+
+  if (!cleanNoRek || !nama || !alamat) {
+    return res.status(400).json({ success: false, message: 'No. Rekening, Nama, dan Alamat wajib diisi' });
+  }
 
   try {
+    const [existing] = await pool.query('SELECT id, nama FROM nasabah WHERE no_rek = ? AND id != ? LIMIT 1', [cleanNoRek, id]);
+    if (existing.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `No. Rekening "${cleanNoRek}" sudah digunakan oleh anggota "${existing[0].nama}".`
+      });
+    }
+
     await pool.query(
       'UPDATE nasabah SET no_rek = ?, nama = ?, alamat = ?, no_hp = ?, status = ?, titik_koordinat = ? WHERE id = ?',
-      [no_rek, nama, alamat, no_hp, status, titik_koordinat || '', id]
+      [cleanNoRek, String(nama).trim(), String(alamat).trim(), no_hp || '', status || 'aktif', titik_koordinat || '', id]
     );
-    return res.json({ success: true, message: 'Data nasabah diperbarui' });
+    return res.json({ success: true, message: 'Data anggota diperbarui' });
   } catch (err) {
     console.error('Nasabah Update Error:', err);
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({
+        success: false,
+        message: `No. Rekening "${cleanNoRek}" sudah terdaftar di sistem.`
+      });
+    }
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/nasabah/delete-batch', authMiddleware, async (req, res) => {
+  const { ids } = req.body;
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return res.status(400).json({ success: false, message: 'Pilih minimal satu anggota untuk dihapus' });
+  }
+
+  const validIds = ids.map(id => parseInt(id, 10)).filter(id => Number.isInteger(id) && id > 0);
+  if (validIds.length === 0) {
+    return res.status(400).json({ success: false, message: 'ID anggota tidak valid' });
+  }
+
+  try {
+    const [result] = await pool.query('DELETE FROM nasabah WHERE id IN (?)', [validIds]);
+    return res.json({
+      success: true,
+      message: `${result.affectedRows} anggota berhasil dihapus`,
+      deletedCount: result.affectedRows
+    });
+  } catch (err) {
+    console.error('Nasabah Batch Delete Error:', err);
     return res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -932,14 +993,16 @@ app.delete('/api/collector/:id', authMiddleware, async (req, res) => {
 // --- LAPORAN HARIAN KAS & PECAHAN UANG TUNAI ---
 app.get('/api/laporan-kas', authMiddleware, async (req, res) => {
   const tanggal = req.query.tanggal || new Date().toISOString().split('T')[0];
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const isStaff = req.user?.role === 'pegawai';
+  const userId = isStaff
+    ? req.user.id
+    : (req.query.user_id ? parseInt(req.query.user_id) : req.user.id);
 
   try {
-    let q = 'SELECT * FROM laporan_harian_kas WHERE tanggal = ?';
-    let p = [tanggal];
-    if (userId) { q += ' AND user_id = ?'; p.push(userId); }
-    q += ' ORDER BY id DESC LIMIT 1';
-    const [rows] = await pool.query(q, p);
+    const [rows] = await pool.query(
+      'SELECT * FROM laporan_harian_kas WHERE tanggal = ? AND user_id = ? ORDER BY id DESC LIMIT 1',
+      [tanggal, userId]
+    );
     return res.json({ success: true, data: rows[0] || null });
   } catch (err) {
     console.error('Laporan Kas Get Error:', err);
@@ -948,22 +1011,51 @@ app.get('/api/laporan-kas', authMiddleware, async (req, res) => {
 });
 
 app.post('/api/laporan-kas', authMiddleware, async (req, res) => {
-  const { tanggal, kas_kantor, kolektor, penerimaan_sibela, penerimaan_lain, pengeluaran_sibela, pengeluaran_pinjaman, pengeluaran_operasional, pengeluaran_lain } = req.body;
+  const { tanggal, user_id, kas_kantor, kolektor, penerimaan_sibela, penerimaan_lain, pengeluaran_sibela, pengeluaran_pinjaman, pengeluaran_operasional, pengeluaran_lain } = req.body;
   const dateStr = tanggal || new Date().toISOString().split('T')[0];
+  const isStaff = req.user?.role === 'pegawai';
+  const targetUserId = (!isStaff && user_id) ? parseInt(user_id) : req.user.id;
 
-  const total_kas_masuk = (parseFloat(kas_kantor) || 0) + (parseFloat(kolektor) || 0) + (parseFloat(penerimaan_sibela) || 0) + (parseFloat(penerimaan_lain) || 0);
-  const total_kas_keluar = (parseFloat(pengeluaran_sibela) || 0) + (parseFloat(pengeluaran_pinjaman) || 0) + (parseFloat(pengeluaran_operasional) || 0) + (parseFloat(pengeluaran_lain) || 0);
+  const kasKantor = parseFloat(kas_kantor) || 0;
+  const valKolektor = parseFloat(kolektor) || 0;
+  const valPenerimaanSibela = parseFloat(penerimaan_sibela) || 0;
+  const valPenerimaanLain = parseFloat(penerimaan_lain) || 0;
+  const valPengeluaranSibela = parseFloat(pengeluaran_sibela) || 0;
+  const valPengeluaranPinjaman = parseFloat(pengeluaran_pinjaman) || 0;
+  const valPengeluaranOperasional = parseFloat(pengeluaran_operasional) || 0;
+  const valPengeluaranLain = parseFloat(pengeluaran_lain) || 0;
+
+  const total_kas_masuk = kasKantor + valKolektor + valPenerimaanSibela + valPenerimaanLain;
+  const total_kas_keluar = valPengeluaranSibela + valPengeluaranPinjaman + valPengeluaranOperasional + valPengeluaranLain;
 
   try {
-    await pool.query(
-      `INSERT INTO laporan_harian_kas (tanggal, user_id, kas_kantor, kolektor, penerimaan_sibela, penerimaan_lain, pengeluaran_sibela, pengeluaran_pinjaman, pengeluaran_operasional, pengeluaran_lain, total_kas_masuk, total_kas_keluar)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE kas_kantor=?, kolektor=?, penerimaan_sibela=?, penerimaan_lain=?, pengeluaran_sibela=?, pengeluaran_pinjaman=?, pengeluaran_operasional=?, pengeluaran_lain=?, total_kas_masuk=?, total_kas_keluar=?`,
-      [
-        dateStr, req.user.id, kas_kantor || 0, kolektor || 0, penerimaan_sibela || 0, penerimaan_lain || 0, pengeluaran_sibela || 0, pengeluaran_pinjaman || 0, pengeluaran_operasional || 0, pengeluaran_lain || 0, total_kas_masuk, total_kas_keluar,
-        kas_kantor || 0, kolektor || 0, penerimaan_sibela || 0, penerimaan_lain || 0, pengeluaran_sibela || 0, pengeluaran_pinjaman || 0, pengeluaran_operasional || 0, pengeluaran_lain || 0, total_kas_masuk, total_kas_keluar
-      ]
+    const [existing] = await pool.query(
+      'SELECT id FROM laporan_harian_kas WHERE tanggal = ? AND user_id = ? ORDER BY id DESC LIMIT 1',
+      [dateStr, targetUserId]
     );
+
+    if (existing.length > 0) {
+      await pool.query(
+        `UPDATE laporan_harian_kas
+         SET kas_kantor=?, kolektor=?, penerimaan_sibela=?, penerimaan_lain=?, pengeluaran_sibela=?, pengeluaran_pinjaman=?, pengeluaran_operasional=?, pengeluaran_lain=?, total_kas_masuk=?, total_kas_keluar=?
+         WHERE id = ?`,
+        [
+          kasKantor, valKolektor, valPenerimaanSibela, valPenerimaanLain,
+          valPengeluaranSibela, valPengeluaranPinjaman, valPengeluaranOperasional, valPengeluaranLain,
+          total_kas_masuk, total_kas_keluar, existing[0].id
+        ]
+      );
+    } else {
+      await pool.query(
+        `INSERT INTO laporan_harian_kas (tanggal, user_id, kas_kantor, kolektor, penerimaan_sibela, penerimaan_lain, pengeluaran_sibela, pengeluaran_pinjaman, pengeluaran_operasional, pengeluaran_lain, total_kas_masuk, total_kas_keluar)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          dateStr, targetUserId, kasKantor, valKolektor, valPenerimaanSibela, valPenerimaanLain,
+          valPengeluaranSibela, valPengeluaranPinjaman, valPengeluaranOperasional, valPengeluaranLain,
+          total_kas_masuk, total_kas_keluar
+        ]
+      );
+    }
     return res.json({ success: true, message: 'Laporan Harian Kas berhasil diperbarui' });
   } catch (err) {
     console.error('Laporan Kas Save Error:', err);
@@ -974,7 +1066,10 @@ app.post('/api/laporan-kas', authMiddleware, async (req, res) => {
 // --- RINCIAN PECAHAN UANG KAS DISETOR ---
 app.get('/api/pecahan', authMiddleware, async (req, res) => {
   const tanggal = req.query.tanggal || new Date().toISOString().split('T')[0];
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const isStaff = req.user?.role === 'pegawai';
+  const userId = isStaff
+    ? req.user.id
+    : (req.query.user_id ? parseInt(req.query.user_id) : null);
 
   try {
     let q = 'SELECT * FROM rincian_pecahan WHERE tanggal = ?';
@@ -990,8 +1085,10 @@ app.get('/api/pecahan', authMiddleware, async (req, res) => {
 });
 
 app.post('/api/pecahan', authMiddleware, async (req, res) => {
-  const { tanggal, p100k, p50k, p20k, p10k, p5k, p2k, p1k, p500, p200, p100, teller_name, mengetahui_name, manager_name } = req.body;
+  const { tanggal, user_id, p100k, p50k, p20k, p10k, p5k, p2k, p1k, p500, p200, p100, teller_name, mengetahui_name, manager_name } = req.body;
   const dateStr = tanggal || new Date().toISOString().split('T')[0];
+  const isStaff = req.user?.role === 'pegawai';
+  const targetUserId = (!isStaff && user_id) ? parseInt(user_id) : req.user.id;
 
   const total =
     (parseInt(p100k) || 0) * 100000 +
@@ -1006,15 +1103,32 @@ app.post('/api/pecahan', authMiddleware, async (req, res) => {
     (parseInt(p100) || 0) * 100;
 
   try {
-    await pool.query(
-      `INSERT INTO rincian_pecahan (tanggal, user_id, p100k, p50k, p20k, p10k, p5k, p2k, p1k, p500, p200, p100, jumlah_total, teller_name, mengetahui_name, manager_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE p100k=?, p50k=?, p20k=?, p10k=?, p5k=?, p2k=?, p1k=?, p500=?, p200=?, p100=?, jumlah_total=?, teller_name=?, mengetahui_name=?, manager_name=?`,
-      [
-        dateStr, req.user.id, p100k || 0, p50k || 0, p20k || 0, p10k || 0, p5k || 0, p2k || 0, p1k || 0, p500 || 0, p200 || 0, p100 || 0, total, teller_name || req.user.nama, mengetahui_name || 'Koordinator Kolektor', manager_name || 'Administrator BMT',
-        p100k || 0, p50k || 0, p20k || 0, p10k || 0, p5k || 0, p2k || 0, p1k || 0, p500 || 0, p200 || 0, p100 || 0, total, teller_name || req.user.nama, mengetahui_name || 'Koordinator Kolektor', manager_name || 'Administrator BMT'
-      ]
+    const [existing] = await pool.query(
+      'SELECT id FROM rincian_pecahan WHERE tanggal = ? AND user_id = ? ORDER BY id DESC LIMIT 1',
+      [dateStr, targetUserId]
     );
+
+    if (existing.length > 0) {
+      await pool.query(
+        `UPDATE rincian_pecahan
+         SET p100k=?, p50k=?, p20k=?, p10k=?, p5k=?, p2k=?, p1k=?, p500=?, p200=?, p100=?, jumlah_total=?, teller_name=?, mengetahui_name=?, manager_name=?
+         WHERE id = ?`,
+        [
+          p100k || 0, p50k || 0, p20k || 0, p10k || 0, p5k || 0, p2k || 0, p1k || 0, p500 || 0, p200 || 0, p100 || 0,
+          total, teller_name || req.user.nama, mengetahui_name || 'Koordinator Kolektor', manager_name || 'Administrator BMT',
+          existing[0].id
+        ]
+      );
+    } else {
+      await pool.query(
+        `INSERT INTO rincian_pecahan (tanggal, user_id, p100k, p50k, p20k, p10k, p5k, p2k, p1k, p500, p200, p100, jumlah_total, teller_name, mengetahui_name, manager_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          dateStr, targetUserId, p100k || 0, p50k || 0, p20k || 0, p10k || 0, p5k || 0, p2k || 0, p1k || 0, p500 || 0, p200 || 0, p100 || 0,
+          total, teller_name || req.user.nama, mengetahui_name || 'Koordinator Kolektor', manager_name || 'Administrator BMT'
+        ]
+      );
+    }
     return res.json({ success: true, message: 'Rincian Pecahan Uang Kas berhasil disimpan', total });
   } catch (err) {
     console.error('Pecahan Save Error:', err);
@@ -1271,17 +1385,76 @@ app.get('/api/rekap/harian', authMiddleware, async (req, res) => {
     const collectorTotalTransaksi = collector.reduce((sum, item) => sum + Number(item.jumlah_transaksi || 0), 0);
     const collectorTotalNominal = collector.reduce((sum, item) => sum + Number(item.jumlah_nominal || 0), 0);
 
-    let kasQ = 'SELECT * FROM laporan_harian_kas WHERE tanggal = ?';
-    let kasP = [tanggal];
-    if (userId) { kasQ += ' AND user_id = ?'; kasP.push(userId); }
-    kasQ += ' ORDER BY id DESC LIMIT 1';
-    const [kasRows] = await pool.query(kasQ, kasP);
+    let laporanKasData = null;
+    if (userId) {
+      const [kasRows] = await pool.query(
+        'SELECT * FROM laporan_harian_kas WHERE tanggal = ? AND user_id = ? ORDER BY id DESC LIMIT 1',
+        [tanggal, userId]
+      );
+      laporanKasData = kasRows[0] || null;
+    } else {
+      const [kasRows] = await pool.query(
+        `SELECT * FROM laporan_harian_kas
+         WHERE id IN (SELECT MAX(id) FROM laporan_harian_kas WHERE tanggal = ? GROUP BY user_id)`,
+        [tanggal]
+      );
+      if (kasRows.length > 0) {
+        laporanKasData = kasRows.reduce((acc, row) => ({
+          kas_kantor: acc.kas_kantor + Number(row.kas_kantor || 0),
+          kolektor: acc.kolektor + Number(row.kolektor || 0),
+          penerimaan_sibela: acc.penerimaan_sibela + Number(row.penerimaan_sibela || 0),
+          penerimaan_lain: acc.penerimaan_lain + Number(row.penerimaan_lain || 0),
+          pengeluaran_sibela: acc.pengeluaran_sibela + Number(row.pengeluaran_sibela || 0),
+          pengeluaran_pinjaman: acc.pengeluaran_pinjaman + Number(row.pengeluaran_pinjaman || 0),
+          pengeluaran_operasional: acc.pengeluaran_operasional + Number(row.pengeluaran_operasional || 0),
+          pengeluaran_lain: acc.pengeluaran_lain + Number(row.pengeluaran_lain || 0),
+          total_kas_masuk: acc.total_kas_masuk + Number(row.total_kas_masuk || 0),
+          total_kas_keluar: acc.total_kas_keluar + Number(row.total_kas_keluar || 0),
+        }), {
+          kas_kantor: 0, kolektor: 0, penerimaan_sibela: 0, penerimaan_lain: 0,
+          pengeluaran_sibela: 0, pengeluaran_pinjaman: 0, pengeluaran_operasional: 0, pengeluaran_lain: 0,
+          total_kas_masuk: 0, total_kas_keluar: 0
+        });
+      }
+    }
 
-    let pecahanQ = 'SELECT * FROM rincian_pecahan WHERE tanggal = ?';
-    let pecahanP = [tanggal];
-    if (userId) { pecahanQ += ' AND user_id = ?'; pecahanP.push(userId); }
-    pecahanQ += ' ORDER BY id DESC LIMIT 1';
-    const [pecahanRows] = await pool.query(pecahanQ, pecahanP);
+    let rincianPecahanData = null;
+    if (userId) {
+      const [pecahanRows] = await pool.query(
+        'SELECT * FROM rincian_pecahan WHERE tanggal = ? AND user_id = ? ORDER BY id DESC LIMIT 1',
+        [tanggal, userId]
+      );
+      rincianPecahanData = pecahanRows[0] || null;
+    } else {
+      const [pecahanRows] = await pool.query(
+        `SELECT * FROM rincian_pecahan
+         WHERE id IN (SELECT MAX(id) FROM rincian_pecahan WHERE tanggal = ? GROUP BY user_id)
+         ORDER BY id DESC`,
+        [tanggal]
+      );
+      if (pecahanRows.length > 0) {
+        rincianPecahanData = pecahanRows.reduce((acc, row) => ({
+          ...acc,
+          p100k: acc.p100k + Number(row.p100k || 0),
+          p50k: acc.p50k + Number(row.p50k || 0),
+          p20k: acc.p20k + Number(row.p20k || 0),
+          p10k: acc.p10k + Number(row.p10k || 0),
+          p5k: acc.p5k + Number(row.p5k || 0),
+          p2k: acc.p2k + Number(row.p2k || 0),
+          p1k: acc.p1k + Number(row.p1k || 0),
+          p500: acc.p500 + Number(row.p500 || 0),
+          p200: acc.p200 + Number(row.p200 || 0),
+          p100: acc.p100 + Number(row.p100 || 0),
+          jumlah_total: acc.jumlah_total + Number(row.jumlah_total || 0),
+        }), {
+          p100k: 0, p50k: 0, p20k: 0, p10k: 0, p5k: 0, p2k: 0, p1k: 0, p500: 0, p200: 0, p100: 0,
+          jumlah_total: 0,
+          teller_name: pecahanRows.length > 1 ? 'Semua Marketing' : (pecahanRows[0].teller_name || 'Semua Marketing'),
+          mengetahui_name: pecahanRows[0].mengetahui_name || 'Koordinator',
+          manager_name: pecahanRows[0].manager_name || 'Manager'
+        });
+      }
+    }
 
     return res.json({
       success: true,
@@ -1297,8 +1470,8 @@ app.get('/api/rekap/harian', authMiddleware, async (req, res) => {
         tidak_transaksi,
         tidak_dikunjungi,
         survey_pembiayaan,
-        laporan_kas: kasRows[0] || null,
-        rincian_pecahan: pecahanRows[0] || null
+        laporan_kas: laporanKasData,
+        rincian_pecahan: rincianPecahanData
       }
     });
   } catch (err) {

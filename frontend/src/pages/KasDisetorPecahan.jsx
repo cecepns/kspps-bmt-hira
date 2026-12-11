@@ -4,26 +4,17 @@ import { API_ENDPOINTS } from '../utils/endpoints';
 import toast from 'react-hot-toast';
 import { Coins, Save, CheckCircle2 } from 'lucide-react';
 import { getTodayString } from '../utils/date';
+import { DENOMINATION_LIST } from '../utils/pecahan';
 
 export const KasDisetorPecahan = ({ user }) => {
+  const isStaff = user?.role === 'pegawai';
   const [tanggal, setTanggal] = useState(getTodayString());
-  const [selectedUserId, setSelectedUserId] = useState('');
+  const [selectedUserId, setSelectedUserId] = useState(isStaff && user?.id ? String(user.id) : '');
   const [userOptions, setUserOptions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const denominationList = [
-    { key: 'p100k', label: 'Rp 100.000', value: 100000, type: 'KERTAS' },
-    { key: 'p50k', label: 'Rp 50.000', value: 50000, type: 'KERTAS' },
-    { key: 'p20k', label: 'Rp 20.000', value: 20000, type: 'KERTAS' },
-    { key: 'p10k', label: 'Rp 10.000', value: 10000, type: 'KERTAS' },
-    { key: 'p5k', label: 'Rp 5.000', value: 5000, type: 'KERTAS' },
-    { key: 'p2k', label: 'Rp 2.000', value: 2000, type: 'KERTAS' },
-    { key: 'p1k', label: 'Rp 1.000', value: 1000, type: 'KERTAS / KOIN' },
-    { key: 'p500', label: 'Rp 500', value: 500, type: 'KOIN' },
-    { key: 'p200', label: 'Rp 200', value: 200, type: 'KOIN' },
-    { key: 'p100', label: 'Rp 100', value: 100, type: 'KOIN' },
-  ];
+  const denominationList = DENOMINATION_LIST;
 
   const [pecahan, setPecahan] = useState({
     p100k: 0, p50k: 0, p20k: 0, p10k: 0, p5k: 0, p2k: 0, p1k: 0, p500: 0, p200: 0, p100: 0
@@ -106,6 +97,7 @@ export const KasDisetorPecahan = ({ user }) => {
     try {
       const res = await request.post(API_ENDPOINTS.PECAHAN.SAVE, {
         tanggal,
+        user_id: selectedUserId || user?.id,
         ...pecahan,
         ...signatures
       });
@@ -138,21 +130,27 @@ export const KasDisetorPecahan = ({ user }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-semibold text-slate-600">Marketing:</label>
-            <select
-              value={selectedUserId}
-              onChange={(e) => setSelectedUserId(e.target.value)}
-              className="px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none font-medium bg-slate-50"
-            >
-              <option value="">-- Semua Marketing --</option>
-              {userOptions.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.nama} ({u.jabatan || 'Marketing'})
-                </option>
-              ))}
-            </select>
-          </div>
+          {!isStaff ? (
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold text-slate-600">Marketing:</label>
+              <select
+                value={selectedUserId}
+                onChange={(e) => setSelectedUserId(e.target.value)}
+                className="px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none font-medium bg-slate-50"
+              >
+                <option value="">-- Semua Marketing --</option>
+                {userOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.nama} ({u.jabatan || 'Marketing'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-xl text-xs font-semibold text-amber-800">
+              Marketing: {user?.nama}
+            </div>
+          )}
 
           <div className="flex items-center gap-2">
             <label className="text-xs font-semibold text-slate-600">Tanggal:</label>

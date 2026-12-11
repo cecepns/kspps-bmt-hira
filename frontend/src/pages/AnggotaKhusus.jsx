@@ -3,6 +3,7 @@ import { request } from '../utils/request';
 import { API_ENDPOINTS } from '../utils/endpoints';
 import { Pagination } from '../components/Pagination';
 import { Modal } from '../components/Modal';
+import { NasabahSelect } from '../components/NasabahSelect';
 import toast from 'react-hot-toast';
 import { Plus, Search, Trash2, UserX, UserMinus } from 'lucide-react';
 import { getTodayString } from '../utils/date';
@@ -13,7 +14,6 @@ export const AnggotaKhusus = ({ type }) => {
   const titleText = isTidakTransaksi ? 'DAFTAR ANGGOTA YANG TIDAK TRANSAKSI' : 'DAFTAR ANGGOTA YANG TIDAK DIKUNJUNGI';
 
   const [data, setData] = useState([]);
-  const [nasabahList, setNasabahList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -23,6 +23,7 @@ export const AnggotaKhusus = ({ type }) => {
   const [totalPages, setTotalPages] = useState(1);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [selectedNasabah, setSelectedNasabah] = useState(null);
   const [formData, setFormData] = useState({
     tanggal: getTodayString(),
     no_rek: '',
@@ -42,7 +43,6 @@ export const AnggotaKhusus = ({ type }) => {
 
   useEffect(() => {
     fetchData();
-    fetchNasabahList();
   }, [type, page, limit, debouncedSearch, tanggal]);
 
   const fetchData = async () => {
@@ -60,27 +60,28 @@ export const AnggotaKhusus = ({ type }) => {
     }
   };
 
-  const fetchNasabahList = async () => {
-    try {
-      const res = await request.get(API_ENDPOINTS.NASABAH.LIST, { limit: 100 });
-      if (res.success) setNasabahList(res.data || []);
-    } catch (e) { }
-  };
-
-  const handleSelectNasabahChange = (e) => {
-    const selectedId = e.target.value;
-    const selected = nasabahList.find(n => n.id == selectedId);
-    if (selected) {
-      setFormData({
-        ...formData,
-        no_rek: selected.no_rek,
-        nama: selected.nama,
-        alamat: selected.alamat
-      });
+  const handleSelectNasabahChange = (option) => {
+    setSelectedNasabah(option);
+    if (option?.nasabah) {
+      const selected = option.nasabah;
+      setFormData((prev) => ({
+        ...prev,
+        no_rek: selected.no_rek || '',
+        nama: selected.nama || '',
+        alamat: selected.alamat || ''
+      }));
+    } else {
+      setFormData((prev) => ({
+        ...prev,
+        no_rek: '',
+        nama: '',
+        alamat: ''
+      }));
     }
   };
 
   const handleOpenCreate = () => {
+    setSelectedNasabah(null);
     setFormData({
       tanggal: tanggal || getTodayString(),
       no_rek: '',
@@ -246,16 +247,12 @@ export const AnggotaKhusus = ({ type }) => {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Pilih dari Master Anggota (Opsional Auto Fill)</label>
-            <select
+            <label className="block text-xs font-bold text-slate-700 mb-1">Cari dari Master Anggota (Ketik Nama / No. Rekening)</label>
+            <NasabahSelect
+              value={selectedNasabah}
               onChange={handleSelectNasabahChange}
-              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none bg-white mb-2"
-            >
-              <option value="">-- Pilih Anggota --</option>
-              {nasabahList.map(n => (
-                <option key={n.id} value={n.id}>{n.no_rek} - {n.nama}</option>
-              ))}
-            </select>
+              placeholder="Ketik nama atau no. rekening anggota..."
+            />
           </div>
 
           <div>

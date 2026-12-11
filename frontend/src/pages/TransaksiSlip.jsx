@@ -4,6 +4,7 @@ import { API_ENDPOINTS } from '../utils/endpoints';
 import { Pagination } from '../components/Pagination';
 import { Modal } from '../components/Modal';
 import { MoneyInput } from '../components/MoneyInput';
+import { NasabahSelect } from '../components/NasabahSelect';
 import toast from 'react-hot-toast';
 import { Plus, Search, Trash2, Receipt, ArrowDownRight, ArrowUpRight, Banknote, Layers } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -11,7 +12,6 @@ import { getTodayString, formatDateDisplay } from '../utils/date';
 
 export const TransaksiSlip = () => {
   const [data, setData] = useState([]);
-  const [nasabahList, setNasabahList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -22,6 +22,7 @@ export const TransaksiSlip = () => {
 
   // Modal Form State
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [selectedNasabah, setSelectedNasabah] = useState(null);
   const [formData, setFormData] = useState({
     tanggal: getTodayString(),
     nasabah_id: '',
@@ -41,7 +42,6 @@ export const TransaksiSlip = () => {
 
   useEffect(() => {
     fetchTransaksi();
-    fetchNasabahOptions();
   }, [page, limit, debouncedSearch, tanggal]);
 
   const fetchTransaksi = async () => {
@@ -59,19 +59,11 @@ export const TransaksiSlip = () => {
     }
   };
 
-  const fetchNasabahOptions = async () => {
-    try {
-      const res = await request.get(API_ENDPOINTS.NASABAH.LIST, { limit: 100 });
-      if (res.success) {
-        setNasabahList(res.data || []);
-      }
-    } catch (err) { console.error(err); }
-  };
-
   const handleOpenCreate = () => {
+    setSelectedNasabah(null);
     setFormData({
       tanggal: tanggal || getTodayString(),
-      nasabah_id: nasabahList.length > 0 ? nasabahList[0].id : '',
+      nasabah_id: '',
       tipe: 'setoran',
       nominal: '',
       keterangan: ''
@@ -283,20 +275,15 @@ export const TransaksiSlip = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Pilih Anggota</label>
-            <select
-              value={formData.nasabah_id}
-              onChange={(e) => setFormData({ ...formData, nasabah_id: e.target.value })}
-              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:ring-2 focus:ring-sky-500 outline-none bg-white"
-              required
-            >
-              <option value="">-- Pilih Anggota --</option>
-              {nasabahList.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.no_rek} - {n.nama} ({n.alamat})
-                </option>
-              ))}
-            </select>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Pilih / Cari Anggota (Nama / No. Rekening)</label>
+            <NasabahSelect
+              value={selectedNasabah}
+              onChange={(option) => {
+                setSelectedNasabah(option);
+                setFormData({ ...formData, nasabah_id: option ? option.value : '' });
+              }}
+              placeholder="Ketik nama atau no. rekening anggota..."
+            />
           </div>
 
           <div>

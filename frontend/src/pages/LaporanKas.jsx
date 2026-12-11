@@ -6,8 +6,11 @@ import { Wallet, Save, RefreshCw, CheckCircle2 } from 'lucide-react';
 import { getTodayString } from '../utils/date';
 import { MoneyInput } from '../components/MoneyInput';
 
-export const LaporanKas = () => {
+export const LaporanKas = ({ user }) => {
+  const isManagerOrAdmin = user?.role === 'admin' || user?.role === 'manager';
   const [tanggal, setTanggal] = useState(getTodayString());
+  const [selectedUserId, setSelectedUserId] = useState(user?.id ? String(user.id) : '');
+  const [userOptions, setUserOptions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -33,17 +36,38 @@ export const LaporanKas = () => {
     count: 0
   });
 
+  const targetUserId = isManagerOrAdmin ? (selectedUserId || user?.id) : user?.id;
+
   useEffect(() => {
-    fetchLaporanKas();
-  }, [tanggal]);
+    if (isManagerOrAdmin) {
+      fetchUsers();
+    }
+  }, [isManagerOrAdmin]);
+
+  useEffect(() => {
+    if (targetUserId) {
+      fetchLaporanKas();
+    }
+  }, [tanggal, targetUserId]);
+
+  const fetchUsers = async () => {
+    try {
+      const res = await request.get(API_ENDPOINTS.USERS.LIST, { limit: 100 });
+      if (res.success) {
+        setUserOptions(res.data || []);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   const fetchLaporanKas = async () => {
     setLoading(true);
     try {
       const [kasRes, collectorRes, penarikanRes] = await Promise.all([
-        request.get(API_ENDPOINTS.LAPORAN_KAS.GET, { tanggal }),
-        request.get(API_ENDPOINTS.COLLECTOR.SUMMARY_TODAY, { tanggal }),
-        request.get(API_ENDPOINTS.TRANSAKSI.SUMMARY_PENARIKAN, { tanggal })
+        request.get(API_ENDPOINTS.LAPORAN_KAS.GET, { tanggal, user_id: targetUserId }),
+        request.get(API_ENDPOINTS.COLLECTOR.SUMMARY_TODAY, { tanggal, user_id: targetUserId }),
+        request.get(API_ENDPOINTS.TRANSAKSI.SUMMARY_PENARIKAN, { tanggal, user_id: targetUserId })
       ]);
 
       const collTotal = collectorRes?.success && collectorRes?.data
@@ -135,6 +159,7 @@ export const LaporanKas = () => {
     try {
       const res = await request.post(API_ENDPOINTS.LAPORAN_KAS.SAVE, {
         tanggal,
+        user_id: targetUserId,
         ...formData
       });
       if (res.success) {
@@ -165,14 +190,40 @@ export const LaporanKas = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-semibold text-slate-600">Pilih Tanggal:</label>
-          <input
-            type="date"
-            value={tanggal}
-            onChange={(e) => setTanggal(e.target.value)}
-            className="px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none font-medium bg-slate-50"
-          />
+        <div className="flex flex-wrap items-center gap-3">
+          {isManagerOrAdmin ? (
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold text-slate-600">Marketing:</label>
+              <select
+                value={selectedUserId}
+                onChange={(e) => setSelectedUserId(e.target.value)}
+                className="px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none font-medium bg-slate-50"
+              >
+                {userOptions.length === 0 && user && (
+                  <option value={user.id}>{user.nama}</option>
+                )}
+                {userOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.nama} ({u.jabatan || 'Marketing'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="px-3 py-1.5 bg-sky-50 border border-sky-200 rounded-xl text-xs font-semibold text-sky-800">
+              Marketing: {user?.nama}
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold text-slate-600">Pilih Tanggal:</label>
+            <input
+              type="date"
+              value={tanggal}
+              onChange={(e) => setTanggal(e.target.value)}
+              className="px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none font-medium bg-slate-50"
+            />
+          </div>
         </div>
       </div>
 

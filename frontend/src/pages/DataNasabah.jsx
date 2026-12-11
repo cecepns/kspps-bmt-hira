@@ -33,6 +33,7 @@ export const DataNasabah = () => {
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [totalPages, setTotalPages] = useState(1);
+  const [selectedIds, setSelectedIds] = useState([]);
 
   // Modal Create/Edit State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -68,12 +69,29 @@ export const DataNasabah = () => {
       if (res.success) {
         setData(res.data || []);
         setTotalPages(res.pagination?.totalPages || 1);
+        setSelectedIds([]);
       }
     } catch (err) {
       toast.error('Gagal mengambil data nasabah');
     } finally {
       setLoading(false);
     }
+  };
+
+  const allSelectedOnPage = data.length > 0 && data.every((item) => selectedIds.includes(item.id));
+
+  const handleToggleSelectAll = () => {
+    if (allSelectedOnPage) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(data.map((item) => item.id));
+    }
+  };
+
+  const handleToggleSelectOne = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
   };
 
   const handleOpenCreate = () => {
@@ -125,7 +143,14 @@ export const DataNasabah = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.no_rek || !formData.nama || !formData.alamat) {
+    const payload = {
+      ...formData,
+      no_rek: formData.no_rek.trim(),
+      nama: formData.nama.trim(),
+      alamat: formData.alamat.trim()
+    };
+
+    if (!payload.no_rek || !payload.nama || !payload.alamat) {
       toast.error('No. Rekening, Nama, dan Alamat wajib diisi');
       return;
     }
@@ -133,10 +158,10 @@ export const DataNasabah = () => {
     setSubmitting(true);
     try {
       if (editingItem) {
-        const res = await request.put(API_ENDPOINTS.NASABAH.UPDATE(editingItem.id), formData);
+        const res = await request.put(API_ENDPOINTS.NASABAH.UPDATE(editingItem.id), payload);
         if (res.success) toast.success('Data anggota berhasil diperbarui');
       } else {
-        const res = await request.post(API_ENDPOINTS.NASABAH.CREATE, formData);
+        const res = await request.post(API_ENDPOINTS.NASABAH.CREATE, payload);
         if (res.success) toast.success('Anggota berhasil ditambahkan');
       }
       setIsModalOpen(false);
@@ -146,6 +171,47 @@ export const DataNasabah = () => {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleBatchDelete = () => {
+    if (selectedIds.length === 0) return;
+    const count = selectedIds.length;
+    toast((t) => (
+      <div className="space-y-2">
+        <p className="text-xs font-semibold text-slate-800">
+          Hapus <span className="font-bold text-rose-600">{count} anggota</span> yang dipilih?
+        </p>
+        <div className="flex gap-2 justify-end">
+          <button
+            onClick={() => toast.dismiss(t.id)}
+            className="px-2.5 py-1 bg-slate-200 text-slate-700 text-xs rounded-lg font-medium"
+          >
+            Batal
+          </button>
+          <button
+            onClick={async () => {
+              toast.dismiss(t.id);
+              const loadingToast = toast.loading(`Menghapus ${count} anggota...`);
+              try {
+                const res = await request.post(API_ENDPOINTS.NASABAH.DELETE_BATCH, { ids: selectedIds });
+                if (res.success) {
+                  toast.success(res.message || `${count} anggota berhasil dihapus`, { id: loadingToast });
+                  setSelectedIds([]);
+                  fetchNasabah();
+                } else {
+                  toast.error(res.message || 'Gagal menghapus anggota terpilih', { id: loadingToast });
+                }
+              } catch (err) {
+                toast.error(err.message || 'Gagal menghapus anggota terpilih', { id: loadingToast });
+              }
+            }}
+            className="px-2.5 py-1 bg-rose-600 text-white text-xs rounded-lg font-medium shadow-sm"
+          >
+            Ya, Hapus ({count})
+          </button>
+        </div>
+      </div>
+    ), { duration: 6000, position: 'top-center' });
   };
 
   const handleDelete = (id, nama) => {
@@ -341,7 +407,17 @@ export const DataNasabah = () => {
           />
         </div>
 
-        <div className="flex items-center gap-2.5 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          {selectedIds.length > 0 && (
+            <button
+              onClick={handleBatchDelete}
+              className="flex-1 sm:flex-initial px-3.5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-md shadow-rose-600/20 transition flex items-center justify-center gap-2"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Hapus Terpilih ({selectedIds.length})</span>
+            </button>
+          )}
+
           <button
             onClick={handleOpenImportModal}
             className="flex-1 sm:flex-initial px-3.5 py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold rounded-xl transition flex items-center justify-center gap-2 shadow-sm"
@@ -374,6 +450,15 @@ export const DataNasabah = () => {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider">
                 <tr>
+                  <th className="py-3 px-4 w-10 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allSelectedOnPage}
+                      onChange={handleToggleSelectAll}
+                      className="w-4 h-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
+                      title="Pilih semua di halaman ini"
+                    />
+                  </th>
                   <th className="py-3 px-4">No. Rekening</th>
                   <th className="py-3 px-4">Nama Anggota</th>
                   <th className="py-3 px-4">Alamat</th>
@@ -384,8 +469,18 @@ export const DataNasabah = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {data.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 transition">
+                {data.map((item) => {
+                  const isSelected = selectedIds.includes(item.id);
+                  return (
+                  <tr key={item.id} className={`transition ${isSelected ? 'bg-sky-50/60 hover:bg-sky-50' : 'hover:bg-slate-50'}`}>
+                    <td className="py-3 px-4 text-center">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => handleToggleSelectOne(item.id)}
+                        className="w-4 h-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
+                      />
+                    </td>
                     <td className="py-3 px-4 font-mono font-bold text-sky-700">{item.no_rek}</td>
                     <td className="py-3 px-4 font-bold text-slate-800">{item.nama}</td>
                     <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{item.alamat}</td>
@@ -431,7 +526,8 @@ export const DataNasabah = () => {
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

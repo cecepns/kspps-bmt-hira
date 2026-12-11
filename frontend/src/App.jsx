@@ -71,7 +71,7 @@ export default function App() {
               <Route path="/tidak-dikunjungi" element={<AnggotaKhusus type="tidak-dikunjungi" />} />
               <Route path="/target-canvasing" element={<TargetCanvasing user={user} />} />
               <Route path="/survey-pembiayaan" element={<SurveyPembiayaan />} />
-              <Route path="/laporan-kas" element={<LaporanKas />} />
+              <Route path="/laporan-kas" element={<LaporanKas user={user} />} />
               <Route path="/pecahan" element={<KasDisetorPecahan user={user} />} />
               <Route path="/rekap" element={<RekapLaporan />} />
               {user.role === 'admin' && (
