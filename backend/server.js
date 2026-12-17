@@ -72,25 +72,16 @@ const pool = mysql.createPool({
         FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
-    await conn.query(`
-      CREATE TABLE IF NOT EXISTS \`target_canvasing\` (
-        \`id\` INT AUTO_INCREMENT PRIMARY KEY,
-        \`user_id\` INT NOT NULL,
-        \`nama_marketing\` VARCHAR(100) NOT NULL,
-        \`cabang\` VARCHAR(100) NOT NULL,
-        \`periode_bulan\` DATE NOT NULL,
-        \`target_nasabah\` INT DEFAULT 0,
-        \`target_nominal\` DECIMAL(15,2) DEFAULT 0.00,
-        \`realisasi_nasabah\` INT DEFAULT 0,
-        \`realisasi_nominal\` DECIMAL(15,2) DEFAULT 0.00,
-        \`keterangan\` TEXT DEFAULT NULL,
-        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        INDEX \`idx_user_id\` (\`user_id\`),
-        INDEX \`idx_periode\` (\`periode_bulan\`),
-        FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-    `);
+    try {
+      await conn.query("ALTER TABLE `nasabah` ADD COLUMN `user_id` INT DEFAULT NULL AFTER `id`");
+    } catch (e) {
+      // Column might already exist
+    }
+    try {
+      await conn.query("ALTER TABLE `nasabah` ADD INDEX `idx_nasabah_user_id` (`user_id`)");
+    } catch (e) {
+      // Index might already exist
+    }
     await conn.query(`
       CREATE TABLE IF NOT EXISTS \`target_canvasing\` (
         \`id\` INT AUTO_INCREMENT PRIMARY KEY,
@@ -139,6 +130,18 @@ const adminOnlyMiddleware = (req, res, next) => {
     return res.status(403).json({ success: false, message: 'Akses ditolak. Hanya administrator yang dapat mengelola data pegawai.' });
   }
   next();
+};
+
+const isMarketingStaff = (user) => user?.role === 'pegawai';
+
+const resolveScopedUserId = (req, explicitUserId = null) => {
+  if (isMarketingStaff(req.user)) {
+    return req.user.id;
+  }
+  const raw = explicitUserId ?? req.query?.user_id;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const parsed = parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 };
 
 // --- AUTH ENDPOINTS ---
@@ -357,24 +360,40 @@ app.get('/api/nasabah', authMiddleware, async (req, res) => {
   const limit = parseInt(req.query.limit) || 10;
   const search = req.query.search || '';
   const offset = (page - 1) * limit;
+  const scopedUserId = resolveScopedUserId(req);
 
   try {
     const searchPattern = `%${search}%`;
+    let where = '(n.nama LIKE ? OR n.no_rek LIKE ? OR n.alamat LIKE ?)';
+    const params = [searchPattern, searchPattern, searchPattern];
+
+    if (scopedUserId) {
+      where += ' AND n.user_id = ?';
+      params.push(scopedUserId);
+    } else if (!isMarketingStaff(req.user) && req.query.user_id === 'unassigned') {
+      where += ' AND n.user_id IS NULL';
+    }
+
     const [countRes] = await pool.query(
-      'SELECT COUNT(*) as total FROM nasabah WHERE nama LIKE ? OR no_rek LIKE ? OR alamat LIKE ?',
-      [searchPattern, searchPattern, searchPattern]
+      `SELECT COUNT(*) as total FROM nasabah n WHERE ${where}`,
+      params
     );
     const total = countRes[0].total;
 
     const [rows] = await pool.query(
-      'SELECT * FROM nasabah WHERE nama LIKE ? OR no_rek LIKE ? OR alamat LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?',
-      [searchPattern, searchPattern, searchPattern, limit, offset]
+      `SELECT n.*, u.nama as pegawai_nama
+       FROM nasabah n
+       LEFT JOIN users u ON n.user_id = u.id
+       WHERE ${where}
+       ORDER BY n.id DESC
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset]
     );
 
     return res.json({
       success: true,
       data: rows,
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 }
     });
   } catch (err) {
     console.error('Nasabah Get Error:', err);
@@ -383,7 +402,7 @@ app.get('/api/nasabah', authMiddleware, async (req, res) => {
 });
 
 app.post('/api/nasabah', authMiddleware, async (req, res) => {
-  const { no_rek, nama, alamat, no_hp, titik_koordinat } = req.body;
+  const { no_rek, nama, alamat, no_hp, titik_koordinat, user_id } = req.body;
   const cleanNoRek = no_rek ? String(no_rek).trim() : '';
   const cleanNama = nama ? String(nama).trim() : '';
   const cleanAlamat = alamat ? String(alamat).trim() : '';
@@ -391,6 +410,10 @@ app.post('/api/nasabah', authMiddleware, async (req, res) => {
   if (!cleanNoRek || !cleanNama || !cleanAlamat) {
     return res.status(400).json({ success: false, message: 'No. Rekening, Nama, dan Alamat wajib diisi' });
   }
+
+  const targetUserId = isMarketingStaff(req.user)
+    ? req.user.id
+    : (user_id ? parseInt(user_id, 10) : null);
 
   try {
     const [existing] = await pool.query('SELECT id, nama FROM nasabah WHERE no_rek = ? LIMIT 1', [cleanNoRek]);
@@ -402,8 +425,8 @@ app.post('/api/nasabah', authMiddleware, async (req, res) => {
     }
 
     const [resDb] = await pool.query(
-      'INSERT INTO nasabah (no_rek, nama, alamat, no_hp, titik_koordinat) VALUES (?, ?, ?, ?, ?)',
-      [cleanNoRek, cleanNama, cleanAlamat, no_hp || '', titik_koordinat || '']
+      'INSERT INTO nasabah (user_id, no_rek, nama, alamat, no_hp, titik_koordinat) VALUES (?, ?, ?, ?, ?, ?)',
+      [targetUserId, cleanNoRek, cleanNama, cleanAlamat, no_hp || '', titik_koordinat || '']
     );
     return res.json({ success: true, message: 'Anggota berhasil ditambahkan', id: resDb.insertId });
   } catch (err) {
@@ -433,8 +456,28 @@ app.post('/api/nasabah/import-batch', authMiddleware, async (req, res) => {
     });
   }
 
+  const targetUserId = isMarketingStaff(req.user)
+    ? req.user.id
+    : (req.body.user_id ? parseInt(req.body.user_id, 10) : null);
+
   try {
+    if (isMarketingStaff(req.user)) {
+      const noRekList = validItems.map(item => String(item.no_rek).trim());
+      const [existingRows] = await pool.query(
+        'SELECT no_rek, user_id FROM nasabah WHERE no_rek IN (?)',
+        [noRekList]
+      );
+      const conflict = existingRows.find(r => r.user_id !== null && Number(r.user_id) !== Number(req.user.id));
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          message: `No. Rekening "${conflict.no_rek}" sudah dimiliki marketing lain dan tidak dapat ditimpa.`
+        });
+      }
+    }
+
     const values = validItems.map(item => [
+      targetUserId,
       String(item.no_rek).trim(),
       String(item.nama).trim(),
       String(item.alamat).trim(),
@@ -444,9 +487,10 @@ app.post('/api/nasabah/import-batch', authMiddleware, async (req, res) => {
     ]);
 
     const sql = `
-      INSERT INTO nasabah (no_rek, nama, alamat, no_hp, titik_koordinat, status) 
+      INSERT INTO nasabah (user_id, no_rek, nama, alamat, no_hp, titik_koordinat, status) 
       VALUES ? 
       ON DUPLICATE KEY UPDATE 
+        user_id = COALESCE(VALUES(user_id), user_id),
         nama = VALUES(nama), 
         alamat = VALUES(alamat), 
         no_hp = VALUES(no_hp), 
@@ -475,7 +519,7 @@ app.post('/api/nasabah/import-batch', authMiddleware, async (req, res) => {
 
 app.put('/api/nasabah/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { no_rek, nama, alamat, no_hp, status, titik_koordinat } = req.body;
+  const { no_rek, nama, alamat, no_hp, status, titik_koordinat, user_id } = req.body;
   const cleanNoRek = no_rek ? String(no_rek).trim() : '';
 
   if (!cleanNoRek || !nama || !alamat) {
@@ -483,6 +527,14 @@ app.put('/api/nasabah/:id', authMiddleware, async (req, res) => {
   }
 
   try {
+    const [currentRows] = await pool.query('SELECT id, user_id FROM nasabah WHERE id = ? LIMIT 1', [id]);
+    if (currentRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Anggota tidak ditemukan' });
+    }
+    if (isMarketingStaff(req.user) && Number(currentRows[0].user_id) !== Number(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Akses ditolak. Anda hanya dapat mengubah data anggota milik Anda.' });
+    }
+
     const [existing] = await pool.query('SELECT id, nama FROM nasabah WHERE no_rek = ? AND id != ? LIMIT 1', [cleanNoRek, id]);
     if (existing.length > 0) {
       return res.status(409).json({
@@ -491,9 +543,13 @@ app.put('/api/nasabah/:id', authMiddleware, async (req, res) => {
       });
     }
 
+    const nextUserId = isMarketingStaff(req.user)
+      ? req.user.id
+      : (user_id !== undefined ? (user_id ? parseInt(user_id, 10) : null) : currentRows[0].user_id);
+
     await pool.query(
-      'UPDATE nasabah SET no_rek = ?, nama = ?, alamat = ?, no_hp = ?, status = ?, titik_koordinat = ? WHERE id = ?',
-      [cleanNoRek, String(nama).trim(), String(alamat).trim(), no_hp || '', status || 'aktif', titik_koordinat || '', id]
+      'UPDATE nasabah SET user_id = ?, no_rek = ?, nama = ?, alamat = ?, no_hp = ?, status = ?, titik_koordinat = ? WHERE id = ?',
+      [nextUserId, cleanNoRek, String(nama).trim(), String(alamat).trim(), no_hp || '', status || 'aktif', titik_koordinat || '', id]
     );
     return res.json({ success: true, message: 'Data anggota diperbarui' });
   } catch (err) {
@@ -504,6 +560,29 @@ app.put('/api/nasabah/:id', authMiddleware, async (req, res) => {
         message: `No. Rekening "${cleanNoRek}" sudah terdaftar di sistem.`
       });
     }
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/nasabah/assign-batch', authMiddleware, async (req, res) => {
+  if (isMarketingStaff(req.user)) {
+    return res.status(403).json({ success: false, message: 'Akses ditolak.' });
+  }
+  const { ids, user_id } = req.body;
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return res.status(400).json({ success: false, message: 'Pilih minimal satu anggota' });
+  }
+  const validIds = ids.map(id => parseInt(id, 10)).filter(id => Number.isInteger(id) && id > 0);
+  const targetUserId = user_id ? parseInt(user_id, 10) : null;
+
+  try {
+    const [result] = await pool.query('UPDATE nasabah SET user_id = ? WHERE id IN (?)', [targetUserId, validIds]);
+    return res.json({
+      success: true,
+      message: `${result.affectedRows} anggota berhasil ditetapkan ke marketing terpilih`
+    });
+  } catch (err) {
+    console.error('Nasabah Assign Batch Error:', err);
     return res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -520,7 +599,13 @@ app.post('/api/nasabah/delete-batch', authMiddleware, async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query('DELETE FROM nasabah WHERE id IN (?)', [validIds]);
+    let query = 'DELETE FROM nasabah WHERE id IN (?)';
+    const params = [validIds];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
     return res.json({
       success: true,
       message: `${result.affectedRows} anggota berhasil dihapus`,
@@ -535,7 +620,16 @@ app.post('/api/nasabah/delete-batch', authMiddleware, async (req, res) => {
 app.delete('/api/nasabah/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.query('DELETE FROM nasabah WHERE id = ?', [id]);
+    let query = 'DELETE FROM nasabah WHERE id = ?';
+    const params = [id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Anggota tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Nasabah berhasil dihapus' });
   } catch (err) {
     console.error('Nasabah Delete Error:', err);
@@ -550,6 +644,7 @@ app.get('/api/transaksi', authMiddleware, async (req, res) => {
   const search = req.query.search || '';
   const tanggal = req.query.tanggal || '';
   const offset = (page - 1) * limit;
+  const scopedUserId = resolveScopedUserId(req);
 
   try {
     let query = `
@@ -564,6 +659,10 @@ app.get('/api/transaksi', authMiddleware, async (req, res) => {
       query += ' AND t.tanggal = ?';
       params.push(tanggal);
     }
+    if (scopedUserId) {
+      query += ' AND t.user_id = ?';
+      params.push(scopedUserId);
+    }
 
     const [countRows] = await pool.query(`SELECT COUNT(*) as total FROM (${query}) countTable`, params);
     const total = countRows[0].total;
@@ -572,7 +671,7 @@ app.get('/api/transaksi', authMiddleware, async (req, res) => {
     params.push(limit, offset);
 
     const [rows] = await pool.query(query, params);
-    return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
+    return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 } });
   } catch (err) {
     console.error('Transaksi Get Error:', err);
     return res.status(500).json({ success: false, message: err.message });
@@ -587,6 +686,13 @@ app.post('/api/transaksi', authMiddleware, async (req, res) => {
   const dateStr = tanggal || new Date().toISOString().split('T')[0];
 
   try {
+    if (isMarketingStaff(req.user)) {
+      const [nasabahRows] = await pool.query('SELECT id, user_id FROM nasabah WHERE id = ? LIMIT 1', [nasabah_id]);
+      if (nasabahRows.length === 0 || Number(nasabahRows[0].user_id) !== Number(req.user.id)) {
+        return res.status(403).json({ success: false, message: 'Akses ditolak. Anggota bukan milik marketing ini.' });
+      }
+    }
+
     const [resDb] = await pool.query(
       'INSERT INTO transaksi_harian (tanggal, nasabah_id, user_id, tipe, nominal, keterangan) VALUES (?, ?, ?, ?, ?, ?)',
       [dateStr, nasabah_id, req.user.id, tipe, nominal, keterangan || '']
@@ -601,7 +707,16 @@ app.post('/api/transaksi', authMiddleware, async (req, res) => {
 app.delete('/api/transaksi/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.query('DELETE FROM transaksi_harian WHERE id = ?', [id]);
+    let query = 'DELETE FROM transaksi_harian WHERE id = ?';
+    const params = [id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Transaksi tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Transaksi berhasil dihapus' });
   } catch (err) {
     console.error('Transaksi Delete Error:', err);
@@ -616,6 +731,7 @@ app.get('/api/prospek', authMiddleware, async (req, res) => {
   const search = req.query.search || '';
   const tanggal = req.query.tanggal || '';
   const offset = (page - 1) * limit;
+  const scopedUserId = resolveScopedUserId(req);
 
   try {
     let query = 'SELECT p.*, u.nama as pegawai_nama FROM daftar_prospek p JOIN users u ON p.user_id = u.id WHERE (p.nama LIKE ? OR p.alamat_tempat LIKE ? OR p.no_hp LIKE ? OR p.titik_koordinat LIKE ?)';
@@ -624,13 +740,17 @@ app.get('/api/prospek', authMiddleware, async (req, res) => {
       query += ' AND p.tanggal = ?';
       params.push(tanggal);
     }
+    if (scopedUserId) {
+      query += ' AND p.user_id = ?';
+      params.push(scopedUserId);
+    }
     const [countRes] = await pool.query(`SELECT COUNT(*) as total FROM (${query}) countT`, params);
     const total = countRes[0].total;
 
     query += ' ORDER BY p.id DESC LIMIT ? OFFSET ?';
     params.push(limit, offset);
     const [rows] = await pool.query(query, params);
-    return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
+    return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 } });
   } catch (err) {
     console.error('Prospek Get Error:', err);
     return res.status(500).json({ success: false, message: err.message });
@@ -661,10 +781,16 @@ app.put('/api/prospek/:id', authMiddleware, async (req, res) => {
   const { tanggal, nama, alamat_tempat, no_hp, titik_koordinat, hasil, keterangan } = req.body;
 
   try {
-    await pool.query(
-      'UPDATE daftar_prospek SET tanggal = ?, nama = ?, alamat_tempat = ?, no_hp = ?, titik_koordinat = ?, hasil = ?, keterangan = ? WHERE id = ?',
-      [tanggal, nama, alamat_tempat, no_hp || '', titik_koordinat || '', hasil || '', keterangan || '', id]
-    );
+    let query = 'UPDATE daftar_prospek SET tanggal = ?, nama = ?, alamat_tempat = ?, no_hp = ?, titik_koordinat = ?, hasil = ?, keterangan = ? WHERE id = ?';
+    const params = [tanggal, nama, alamat_tempat, no_hp || '', titik_koordinat || '', hasil || '', keterangan || '', id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Data prospek tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Data prospek berhasil diperbarui' });
   } catch (err) {
     console.error('Prospek Update Error:', err);
@@ -675,7 +801,16 @@ app.put('/api/prospek/:id', authMiddleware, async (req, res) => {
 app.delete('/api/prospek/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.query('DELETE FROM daftar_prospek WHERE id = ?', [id]);
+    let query = 'DELETE FROM daftar_prospek WHERE id = ?';
+    const params = [id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Data prospek tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Prospek berhasil dihapus' });
   } catch (err) {
     console.error('Prospek Delete Error:', err);
@@ -691,6 +826,7 @@ const createModuleEndpoints = (endpointRoute, dbTableName, itemLabel) => {
     const search = req.query.search || '';
     const tanggal = req.query.tanggal || '';
     const offset = (page - 1) * limit;
+    const scopedUserId = resolveScopedUserId(req);
 
     try {
       let query = `SELECT t.*, u.nama as pegawai_nama FROM \`${dbTableName}\` t JOIN users u ON t.user_id = u.id WHERE (t.nama LIKE ? OR t.no_rek LIKE ?)`;
@@ -699,13 +835,17 @@ const createModuleEndpoints = (endpointRoute, dbTableName, itemLabel) => {
         query += ' AND t.tanggal = ?';
         params.push(tanggal);
       }
+      if (scopedUserId) {
+        query += ' AND t.user_id = ?';
+        params.push(scopedUserId);
+      }
       const [countRes] = await pool.query(`SELECT COUNT(*) as total FROM (${query}) countTbl`, params);
       const total = countRes[0].total;
 
       query += ' ORDER BY t.id DESC LIMIT ? OFFSET ?';
       params.push(limit, offset);
       const [rows] = await pool.query(query, params);
-      return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
+      return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 } });
     } catch (err) {
       console.error(`${endpointRoute} Get Error:`, err);
       return res.status(500).json({ success: false, message: err.message });
@@ -734,7 +874,16 @@ const createModuleEndpoints = (endpointRoute, dbTableName, itemLabel) => {
   app.delete(`/api/${endpointRoute}/:id`, authMiddleware, async (req, res) => {
     const { id } = req.params;
     try {
-      await pool.query(`DELETE FROM \`${dbTableName}\` WHERE id = ?`, [id]);
+      let query = `DELETE FROM \`${dbTableName}\` WHERE id = ?`;
+      const params = [id];
+      if (isMarketingStaff(req.user)) {
+        query += ' AND user_id = ?';
+        params.push(req.user.id);
+      }
+      const [result] = await pool.query(query, params);
+      if (result.affectedRows === 0) {
+        return res.status(404).json({ success: false, message: `Data ${itemLabel} tidak ditemukan atau akses ditolak` });
+      }
       return res.json({ success: true, message: `Data ${itemLabel} berhasil dihapus` });
     } catch (err) {
       console.error(`${endpointRoute} Delete Error:`, err);
@@ -754,6 +903,7 @@ app.get('/api/survey-pembiayaan', authMiddleware, async (req, res) => {
   const tanggal = req.query.tanggal || '';
   const jenis = req.query.jenis || '';
   const offset = (page - 1) * limit;
+  const scopedUserId = resolveScopedUserId(req);
 
   try {
     let query = 'SELECT s.*, u.nama as pegawai_nama FROM survey_pembiayaan s JOIN users u ON s.user_id = u.id WHERE (s.nama LIKE ? OR s.alamat LIKE ? OR s.no_hp LIKE ? OR s.titik_koordinat LIKE ?)';
@@ -766,13 +916,17 @@ app.get('/api/survey-pembiayaan', authMiddleware, async (req, res) => {
       query += ' AND s.jenis_layanan = ?';
       params.push(jenis);
     }
+    if (scopedUserId) {
+      query += ' AND s.user_id = ?';
+      params.push(scopedUserId);
+    }
     const [countRes] = await pool.query(`SELECT COUNT(*) as total FROM (${query}) countTable`, params);
     const total = countRes[0].total;
 
     query += ' ORDER BY s.id DESC LIMIT ? OFFSET ?';
     params.push(limit, offset);
     const [rows] = await pool.query(query, params);
-    return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
+    return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 } });
   } catch (err) {
     console.error('Survey Pembiayaan Get Error:', err);
     return res.status(500).json({ success: false, message: err.message });
@@ -803,10 +957,16 @@ app.put('/api/survey-pembiayaan/:id', authMiddleware, async (req, res) => {
   const { tanggal, nama, alamat, no_hp, titik_koordinat, jenis_layanan, jumlah_plafond, hasil_survey, keterangan } = req.body;
 
   try {
-    await pool.query(
-      'UPDATE survey_pembiayaan SET tanggal = ?, nama = ?, alamat = ?, no_hp = ?, titik_koordinat = ?, jenis_layanan = ?, jumlah_plafond = ?, hasil_survey = ?, keterangan = ? WHERE id = ?',
-      [tanggal, nama, alamat, no_hp || '', titik_koordinat || '', jenis_layanan || 'Survey Pembiayaan', parseFloat(jumlah_plafond) || 0, hasil_survey || '', keterangan || '', id]
-    );
+    let query = 'UPDATE survey_pembiayaan SET tanggal = ?, nama = ?, alamat = ?, no_hp = ?, titik_koordinat = ?, jenis_layanan = ?, jumlah_plafond = ?, hasil_survey = ?, keterangan = ? WHERE id = ?';
+    const params = [tanggal, nama, alamat, no_hp || '', titik_koordinat || '', jenis_layanan || 'Survey Pembiayaan', parseFloat(jumlah_plafond) || 0, hasil_survey || '', keterangan || '', id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Data survey tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Data survey/penagihan pembiayaan berhasil diperbarui' });
   } catch (err) {
     console.error('Survey Pembiayaan Update Error:', err);
@@ -817,7 +977,16 @@ app.put('/api/survey-pembiayaan/:id', authMiddleware, async (req, res) => {
 app.delete('/api/survey-pembiayaan/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.query('DELETE FROM survey_pembiayaan WHERE id = ?', [id]);
+    let query = 'DELETE FROM survey_pembiayaan WHERE id = ?';
+    const params = [id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Data survey tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Data survey/penagihan pembiayaan berhasil dihapus' });
   } catch (err) {
     console.error('Survey Pembiayaan Delete Error:', err);
@@ -831,7 +1000,7 @@ app.get('/api/collector', authMiddleware, async (req, res) => {
   const limit = parseInt(req.query.limit) || 10;
   const search = req.query.search || '';
   const tanggal = req.query.tanggal || '';
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const userId = resolveScopedUserId(req);
   const offset = (page - 1) * limit;
 
   try {
@@ -880,7 +1049,7 @@ app.get('/api/collector', authMiddleware, async (req, res) => {
 
 app.get('/api/collector/summary-today', authMiddleware, async (req, res) => {
   const tanggal = req.query.tanggal || new Date().toISOString().split('T')[0];
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const userId = resolveScopedUserId(req);
 
   try {
     let sumQ = 'SELECT COALESCE(SUM(jumlah_transaksi), 0) as total_transaksi, COALESCE(SUM(jumlah_nominal), 0) as total_nominal, COUNT(*) as count FROM transaksi_collector WHERE tanggal = ?';
@@ -924,10 +1093,13 @@ app.get('/api/collector/summary-today', authMiddleware, async (req, res) => {
 app.get('/api/collector/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   try {
-    const [rows] = await pool.query(
-      `SELECT tc.*, u.nama as pegawai_nama FROM transaksi_collector tc JOIN users u ON tc.user_id = u.id WHERE tc.id = ?`,
-      [id]
-    );
+    let query = `SELECT tc.*, u.nama as pegawai_nama FROM transaksi_collector tc JOIN users u ON tc.user_id = u.id WHERE tc.id = ?`;
+    const params = [id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND tc.user_id = ?';
+      params.push(req.user.id);
+    }
+    const [rows] = await pool.query(query, params);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Data collector tidak ditemukan' });
     }
@@ -944,7 +1116,7 @@ app.post('/api/collector', authMiddleware, async (req, res) => {
     return res.status(400).json({ success: false, message: 'Jumlah transaksi dan Jumlah nominal wajib diisi' });
   }
   const dateStr = tanggal || new Date().toISOString().split('T')[0];
-  const assignedUserId = user_id || req.user.id;
+  const assignedUserId = isMarketingStaff(req.user) ? req.user.id : (user_id || req.user.id);
 
   try {
     const [resDb] = await pool.query(
@@ -965,13 +1137,19 @@ app.put('/api/collector/:id', authMiddleware, async (req, res) => {
     return res.status(400).json({ success: false, message: 'Jumlah transaksi dan Jumlah nominal wajib diisi' });
   }
   const dateStr = tanggal || new Date().toISOString().split('T')[0];
-  const assignedUserId = user_id || req.user.id;
+  const assignedUserId = isMarketingStaff(req.user) ? req.user.id : (user_id || req.user.id);
 
   try {
-    await pool.query(
-      'UPDATE transaksi_collector SET tanggal = ?, user_id = ?, jumlah_transaksi = ?, jumlah_nominal = ?, keterangan = ? WHERE id = ?',
-      [dateStr, assignedUserId, parseInt(jumlah_transaksi) || 0, parseFloat(jumlah_nominal) || 0, keterangan || '', id]
-    );
+    let query = 'UPDATE transaksi_collector SET tanggal = ?, user_id = ?, jumlah_transaksi = ?, jumlah_nominal = ?, keterangan = ? WHERE id = ?';
+    const params = [dateStr, assignedUserId, parseInt(jumlah_transaksi) || 0, parseFloat(jumlah_nominal) || 0, keterangan || '', id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Data collector tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Data collector berhasil diperbarui' });
   } catch (err) {
     console.error('Collector Update Error:', err);
@@ -982,7 +1160,16 @@ app.put('/api/collector/:id', authMiddleware, async (req, res) => {
 app.delete('/api/collector/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.query('DELETE FROM transaksi_collector WHERE id = ?', [id]);
+    let query = 'DELETE FROM transaksi_collector WHERE id = ?';
+    const params = [id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND user_id = ?';
+      params.push(req.user.id);
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Data collector tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Data collector berhasil dihapus' });
   } catch (err) {
     console.error('Collector Delete Error:', err);
@@ -1143,7 +1330,7 @@ app.get('/api/target-canvasing', authMiddleware, async (req, res) => {
   const search = req.query.search || '';
   const bulan = req.query.bulan ? parseInt(req.query.bulan) : null;
   const tahun = req.query.tahun ? parseInt(req.query.tahun) : null;
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const userId = resolveScopedUserId(req);
   const offset = (page - 1) * limit;
 
   try {
@@ -1157,112 +1344,13 @@ app.get('/api/target-canvasing', authMiddleware, async (req, res) => {
     }
     if (bulan) { where += ' AND MONTH(tc.periode_bulan) = ?'; params.push(bulan); }
     if (tahun) { where += ' AND YEAR(tc.periode_bulan) = ?'; params.push(tahun); }
-    if (userId) { where += ' AND tc.user_id = ?'; params.push(userId); }
-
-    const [countRes] = await pool.query(`SELECT COUNT(*) as total FROM target_canvasing tc WHERE ${where}`, params);
-    const total = countRes[0].total;
-
-    const [rows] = await pool.query(
-      `SELECT tc.*, u.nama as nama_user FROM target_canvasing tc LEFT JOIN users u ON tc.user_id = u.id WHERE ${where} ORDER BY tc.periode_bulan DESC, tc.id DESC LIMIT ? OFFSET ?`,
-      [...params, limit, offset]
-    );
-
-    return res.json({
-      success: true,
-      data: rows,
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
-    });
-  } catch (err) {
-    console.error('Target Canvasing List Error:', err);
-    return res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.post('/api/target-canvasing', authMiddleware, async (req, res) => {
-  const { nama_marketing, cabang, periode_bulan, target_nasabah, target_nominal, realisasi_nasabah, realisasi_nominal, keterangan } = req.body;
-  if (!nama_marketing || !cabang || !periode_bulan) {
-    return res.status(400).json({ success: false, message: 'nama_marketing, cabang, periode_bulan wajib diisi' });
-  }
-  try {
-    // ensure table exists
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS \`target_canvasing\` (
-        \`id\` INT AUTO_INCREMENT PRIMARY KEY,
-        \`user_id\` INT NOT NULL,
-        \`nama_marketing\` VARCHAR(100) NOT NULL,
-        \`cabang\` VARCHAR(100) NOT NULL,
-        \`periode_bulan\` DATE NOT NULL,
-        \`target_nasabah\` INT DEFAULT 0,
-        \`target_nominal\` DECIMAL(15,2) DEFAULT 0.00,
-        \`realisasi_nasabah\` INT DEFAULT 0,
-        \`realisasi_nominal\` DECIMAL(15,2) DEFAULT 0.00,
-        \`keterangan\` TEXT DEFAULT NULL,
-        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        INDEX \`idx_user_id\` (\`user_id\`),
-        INDEX \`idx_periode\` (\`periode_bulan\`),
-        FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-    `);
-    const result = await pool.query(
-      'INSERT INTO target_canvasing (user_id, nama_marketing, cabang, periode_bulan, target_nasabah, target_nominal, realisasi_nasabah, realisasi_nominal, keterangan) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [req.user.id, nama_marketing, cabang, periode_bulan, target_nasabah || 0, target_nominal || 0, realisasi_nasabah || 0, realisasi_nominal || 0, keterangan || null]
-    );
-    return res.json({ success: true, message: 'Target canvasing berhasil disimpan', id: result[0].insertId });
-  } catch (err) {
-    console.error('Target Canvasing Create Error:', err);
-    return res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.put('/api/target-canvasing/:id', authMiddleware, async (req, res) => {
-  const { id } = req.params;
-  const { nama_marketing, cabang, periode_bulan, target_nasabah, target_nominal, realisasi_nasabah, realisasi_nominal, keterangan } = req.body;
-  try {
-    await pool.query(
-      'UPDATE target_canvasing SET nama_marketing=?, cabang=?, periode_bulan=?, target_nasabah=?, target_nominal=?, realisasi_nasabah=?, realisasi_nominal=?, keterangan=? WHERE id=?',
-      [nama_marketing, cabang, periode_bulan, target_nasabah || 0, target_nominal || 0, realisasi_nasabah || 0, realisasi_nominal || 0, keterangan || null, id]
-    );
-    return res.json({ success: true, message: 'Target canvasing berhasil diperbarui' });
-  } catch (err) {
-    console.error('Target Canvasing Update Error:', err);
-    return res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.delete('/api/target-canvasing/:id', authMiddleware, async (req, res) => {
-  const { id } = req.params;
-  try {
-    await pool.query('DELETE FROM target_canvasing WHERE id = ?', [id]);
-    return res.json({ success: true, message: 'Target canvasing berhasil dihapus' });
-  } catch (err) {
-    console.error('Target Canvasing Delete Error:', err);
-    return res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-// --- TARGET CANVASING ---
-app.get('/api/target-canvasing', authMiddleware, async (req, res) => {
-  const page = parseInt(req.query.page) || 1;
-  const limit = parseInt(req.query.limit) || 10;
-  const search = req.query.search || '';
-  const bulan = req.query.bulan ? parseInt(req.query.bulan) : null;
-  const tahun = req.query.tahun ? parseInt(req.query.tahun) : null;
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
-  const offset = (page - 1) * limit;
-
-  try {
-    let where = '1=1';
-    let params = [];
-
-    if (search) {
-      where += ' AND (tc.nama_marketing LIKE ? OR tc.cabang LIKE ? OR tc.keterangan LIKE ?)';
-      const s = `%${search}%`;
-      params.push(s, s, s);
+    if (isMarketingStaff(req.user)) {
+      where += ' AND (tc.user_id = ? OR tc.nama_marketing = ?)';
+      params.push(req.user.id, req.user.nama || '');
+    } else if (userId) {
+      where += ' AND tc.user_id = ?';
+      params.push(userId);
     }
-    if (bulan) { where += ' AND MONTH(tc.periode_bulan) = ?'; params.push(bulan); }
-    if (tahun) { where += ' AND YEAR(tc.periode_bulan) = ?'; params.push(tahun); }
-    if (userId) { where += ' AND tc.user_id = ?'; params.push(userId); }
 
     const [countRes] = await pool.query(`SELECT COUNT(*) as total FROM target_canvasing tc WHERE ${where}`, params);
     const total = countRes[0].total;
@@ -1275,7 +1363,7 @@ app.get('/api/target-canvasing', authMiddleware, async (req, res) => {
     return res.json({
       success: true,
       data: rows,
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 }
     });
   } catch (err) {
     console.error('Target Canvasing List Error:', err);
@@ -1285,33 +1373,14 @@ app.get('/api/target-canvasing', authMiddleware, async (req, res) => {
 
 app.post('/api/target-canvasing', authMiddleware, async (req, res) => {
   const { nama_marketing, cabang, periode_bulan, target_nasabah, target_nominal, realisasi_nasabah, realisasi_nominal, keterangan } = req.body;
-  if (!nama_marketing || !cabang || !periode_bulan) {
+  const targetMarketing = isMarketingStaff(req.user) ? req.user.nama : nama_marketing;
+  if (!targetMarketing || !cabang || !periode_bulan) {
     return res.status(400).json({ success: false, message: 'nama_marketing, cabang, periode_bulan wajib diisi' });
   }
   try {
-    // ensure table exists
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS \`target_canvasing\` (
-        \`id\` INT AUTO_INCREMENT PRIMARY KEY,
-        \`user_id\` INT NOT NULL,
-        \`nama_marketing\` VARCHAR(100) NOT NULL,
-        \`cabang\` VARCHAR(100) NOT NULL,
-        \`periode_bulan\` DATE NOT NULL,
-        \`target_nasabah\` INT DEFAULT 0,
-        \`target_nominal\` DECIMAL(15,2) DEFAULT 0.00,
-        \`realisasi_nasabah\` INT DEFAULT 0,
-        \`realisasi_nominal\` DECIMAL(15,2) DEFAULT 0.00,
-        \`keterangan\` TEXT DEFAULT NULL,
-        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        INDEX \`idx_user_id\` (\`user_id\`),
-        INDEX \`idx_periode\` (\`periode_bulan\`),
-        FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-    `);
     const result = await pool.query(
       'INSERT INTO target_canvasing (user_id, nama_marketing, cabang, periode_bulan, target_nasabah, target_nominal, realisasi_nasabah, realisasi_nominal, keterangan) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [req.user.id, nama_marketing, cabang, periode_bulan, target_nasabah || 0, target_nominal || 0, realisasi_nasabah || 0, realisasi_nominal || 0, keterangan || null]
+      [req.user.id, targetMarketing, cabang, periode_bulan, target_nasabah || 0, target_nominal || 0, realisasi_nasabah || 0, realisasi_nominal || 0, keterangan || null]
     );
     return res.json({ success: true, message: 'Target canvasing berhasil disimpan', id: result[0].insertId });
   } catch (err) {
@@ -1323,11 +1392,18 @@ app.post('/api/target-canvasing', authMiddleware, async (req, res) => {
 app.put('/api/target-canvasing/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   const { nama_marketing, cabang, periode_bulan, target_nasabah, target_nominal, realisasi_nasabah, realisasi_nominal, keterangan } = req.body;
+  const targetMarketing = isMarketingStaff(req.user) ? req.user.nama : nama_marketing;
   try {
-    await pool.query(
-      'UPDATE target_canvasing SET nama_marketing=?, cabang=?, periode_bulan=?, target_nasabah=?, target_nominal=?, realisasi_nasabah=?, realisasi_nominal=?, keterangan=? WHERE id=?',
-      [nama_marketing, cabang, periode_bulan, target_nasabah || 0, target_nominal || 0, realisasi_nasabah || 0, realisasi_nominal || 0, keterangan || null, id]
-    );
+    let query = 'UPDATE target_canvasing SET nama_marketing=?, cabang=?, periode_bulan=?, target_nasabah=?, target_nominal=?, realisasi_nasabah=?, realisasi_nominal=?, keterangan=? WHERE id=?';
+    const params = [targetMarketing, cabang, periode_bulan, target_nasabah || 0, target_nominal || 0, realisasi_nasabah || 0, realisasi_nominal || 0, keterangan || null, id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND (user_id = ? OR nama_marketing = ?)';
+      params.push(req.user.id, req.user.nama || '');
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Target canvasing tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Target canvasing berhasil diperbarui' });
   } catch (err) {
     console.error('Target Canvasing Update Error:', err);
@@ -1338,7 +1414,16 @@ app.put('/api/target-canvasing/:id', authMiddleware, async (req, res) => {
 app.delete('/api/target-canvasing/:id', authMiddleware, async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.query('DELETE FROM target_canvasing WHERE id = ?', [id]);
+    let query = 'DELETE FROM target_canvasing WHERE id = ?';
+    const params = [id];
+    if (isMarketingStaff(req.user)) {
+      query += ' AND (user_id = ? OR nama_marketing = ?)';
+      params.push(req.user.id, req.user.nama || '');
+    }
+    const [result] = await pool.query(query, params);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Target canvasing tidak ditemukan atau akses ditolak' });
+    }
     return res.json({ success: true, message: 'Target canvasing berhasil dihapus' });
   } catch (err) {
     console.error('Target Canvasing Delete Error:', err);
@@ -1349,7 +1434,7 @@ app.delete('/api/target-canvasing/:id', authMiddleware, async (req, res) => {
 // --- REKAPITULASI HARIAN & BULANAN LENGKAP ---
 app.get('/api/rekap/harian', authMiddleware, async (req, res) => {
   const tanggal = req.query.tanggal || new Date().toISOString().split('T')[0];
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const userId = resolveScopedUserId(req);
 
   try {
     let slipQ = 'SELECT t.*, n.no_rek, n.nama, n.alamat, u.nama as pegawai_nama FROM transaksi_harian t JOIN nasabah n ON t.nasabah_id = n.id JOIN users u ON t.user_id = u.id WHERE t.tanggal = ?';
@@ -1483,7 +1568,7 @@ app.get('/api/rekap/harian', authMiddleware, async (req, res) => {
 app.get('/api/rekap/bulanan', authMiddleware, async (req, res) => {
   const bulan = parseInt(req.query.bulan) || (new Date().getMonth() + 1);
   const tahun = parseInt(req.query.tahun) || new Date().getFullYear();
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const userId = resolveScopedUserId(req);
 
   try {
     let slipWhere = 'MONTH(tanggal) = ? AND YEAR(tanggal) = ?';
@@ -1526,7 +1611,9 @@ app.get('/api/rekap/bulanan', authMiddleware, async (req, res) => {
     if (userId) { sWhere += ' AND user_id = ?'; sParams.push(userId); }
     const [surveyRows] = await pool.query(`SELECT COUNT(*) as cnt FROM survey_pembiayaan WHERE ${sWhere}`, sParams);
 
-    const [nasabahRows] = await pool.query('SELECT COUNT(*) as cnt FROM nasabah');
+    const [nasabahRows] = userId
+      ? await pool.query('SELECT COUNT(*) as cnt FROM nasabah WHERE user_id = ?', [userId])
+      : await pool.query('SELECT COUNT(*) as cnt FROM nasabah');
 
     const prospekCount = prospekRows[0]?.cnt || 0;
     const ttCount = ttRows[0]?.cnt || 0;
@@ -1561,7 +1648,7 @@ app.get('/api/rekap/mingguan', authMiddleware, async (req, res) => {
   // tanggal_dari & tanggal_sampai wajib dikirim
   const tanggalDari = req.query.tanggal_dari;
   const tanggalSampai = req.query.tanggal_sampai;
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const userId = resolveScopedUserId(req);
 
   if (!tanggalDari || !tanggalSampai) {
     return res.status(400).json({ success: false, message: 'tanggal_dari dan tanggal_sampai wajib diisi' });
@@ -1629,98 +1716,7 @@ app.get('/api/rekap/mingguan', authMiddleware, async (req, res) => {
 // --- SUMMARY SLIP PENARIKAN (untuk auto-fill LaporanKas pengeluaran sirela) ---
 app.get('/api/transaksi/summary-penarikan', authMiddleware, async (req, res) => {
   const tanggal = req.query.tanggal || new Date().toISOString().split('T')[0];
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
-  try {
-    let where = 'tanggal = ? AND tipe = ?';
-    let params = [tanggal, 'penarikan'];
-    if (userId) { where += ' AND user_id = ?'; params.push(userId); }
-    const [rows] = await pool.query(`SELECT COALESCE(SUM(nominal),0) as total_nominal, COUNT(*) as count FROM transaksi_harian WHERE ${where}`, params);
-    return res.json({
-      success: true,
-      data: {
-        total_nominal: Number(rows[0]?.total_nominal || 0),
-        count: Number(rows[0]?.count || 0)
-      }
-    });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-// --- REKAP MINGGUAN ---
-app.get('/api/rekap/mingguan', authMiddleware, async (req, res) => {
-  // tanggal_dari & tanggal_sampai wajib dikirim
-  const tanggalDari = req.query.tanggal_dari;
-  const tanggalSampai = req.query.tanggal_sampai;
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
-
-  if (!tanggalDari || !tanggalSampai) {
-    return res.status(400).json({ success: false, message: 'tanggal_dari dan tanggal_sampai wajib diisi' });
-  }
-
-  try {
-    let slipWhere = 'tanggal BETWEEN ? AND ?';
-    let slipParams = [tanggalDari, tanggalSampai];
-    if (userId) { slipWhere += ' AND user_id = ?'; slipParams.push(userId); }
-
-    const [slipRows] = await pool.query(`SELECT tipe, nominal FROM transaksi_harian WHERE ${slipWhere}`, slipParams);
-    const totalSetoran = slipRows.filter(t => t.tipe === 'setoran').reduce((acc, curr) => acc + Number(curr.nominal), 0);
-    const totalPenarikan = slipRows.filter(t => t.tipe === 'penarikan').reduce((acc, curr) => acc + Number(curr.nominal), 0);
-    const totalTxCount = slipRows.length;
-
-    let cParams = [tanggalDari, tanggalSampai];
-    let cWhere = 'tanggal BETWEEN ? AND ?';
-    if (userId) { cWhere += ' AND user_id = ?'; cParams.push(userId); }
-    const [collectorRows] = await pool.query(
-      `SELECT COALESCE(SUM(jumlah_transaksi),0) as total_transaksi, COALESCE(SUM(jumlah_nominal),0) as total_nominal FROM transaksi_collector WHERE ${cWhere}`,
-      cParams
-    );
-    const collectorTotalNominal = Number(collectorRows[0]?.total_nominal || 0);
-    const collectorTotalTransaksi = Number(collectorRows[0]?.total_transaksi || 0);
-    // Pengendapan = collector - sirela penarikan
-    const pengendapan = collectorTotalNominal > 0 ? (collectorTotalNominal - totalPenarikan) : 0;
-
-    let pParams = [tanggalDari, tanggalSampai];
-    let pWhere = 'tanggal BETWEEN ? AND ?';
-    if (userId) { pWhere += ' AND user_id = ?'; pParams.push(userId); }
-    const [prospekRows] = await pool.query(`SELECT COUNT(*) as cnt FROM daftar_prospek WHERE ${pWhere}`, pParams);
-
-    const [ttRows] = await pool.query(`SELECT COUNT(*) as cnt FROM tidak_transaksi WHERE tanggal BETWEEN ? AND ?${userId ? ' AND user_id = ?' : ''}`, userId ? [tanggalDari, tanggalSampai, userId] : [tanggalDari, tanggalSampai]);
-    const [tkRows] = await pool.query(`SELECT COUNT(*) as cnt FROM tidak_dikunjungi WHERE tanggal BETWEEN ? AND ?${userId ? ' AND user_id = ?' : ''}`, userId ? [tanggalDari, tanggalSampai, userId] : [tanggalDari, tanggalSampai]);
-    const [surveyRows] = await pool.query(`SELECT COUNT(*) as cnt FROM survey_pembiayaan WHERE tanggal BETWEEN ? AND ?${userId ? ' AND user_id = ?' : ''}`, userId ? [tanggalDari, tanggalSampai, userId] : [tanggalDari, tanggalSampai]);
-
-    const prospekCount = prospekRows[0]?.cnt || 0;
-    const ttCount = ttRows[0]?.cnt || 0;
-    const tkCount = tkRows[0]?.cnt || 0;
-    const surveyCount = surveyRows[0]?.cnt || 0;
-    const totalKunjungan = totalTxCount + prospekCount + ttCount + tkCount + surveyCount;
-
-    return res.json({
-      success: true,
-      data: {
-        tanggal_dari: tanggalDari,
-        tanggal_sampai: tanggalSampai,
-        total_setoran: totalSetoran,
-        total_penarikan: totalPenarikan,
-        total_transaksi_count: totalTxCount,
-        collector_total_nominal: collectorTotalNominal,
-        collector_total_transaksi: collectorTotalTransaksi,
-        pengendapan: pengendapan,
-        total_kunjungan_count: totalKunjungan,
-        total_prospek_count: prospekCount,
-        total_survey_count: surveyCount
-      }
-    });
-  } catch (err) {
-    console.error('Rekap Mingguan Error:', err);
-    return res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-// --- SUMMARY SLIP PENARIKAN (untuk auto-fill LaporanKas pengeluaran sirela) ---
-app.get('/api/transaksi/summary-penarikan', authMiddleware, async (req, res) => {
-  const tanggal = req.query.tanggal || new Date().toISOString().split('T')[0];
-  const userId = req.query.user_id ? parseInt(req.query.user_id) : null;
+  const userId = resolveScopedUserId(req);
   try {
     let where = 'tanggal = ? AND tipe = ?';
     let params = [tanggal, 'penarikan'];

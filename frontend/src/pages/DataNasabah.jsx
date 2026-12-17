@@ -25,20 +25,25 @@ import {
   X
 } from 'lucide-react';
 
-export const DataNasabah = () => {
+export const DataNasabah = ({ user }) => {
+  const isManagerOrAdmin = user?.role === 'admin' || user?.role === 'manager';
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [selectedUserId, setSelectedUserId] = useState('');
+  const [userOptions, setUserOptions] = useState([]);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [totalPages, setTotalPages] = useState(1);
   const [selectedIds, setSelectedIds] = useState([]);
+  const [assignUserId, setAssignUserId] = useState('');
+  const [assigning, setAssigning] = useState(false);
 
   // Modal Create/Edit State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
-  const [formData, setFormData] = useState({ no_rek: '', nama: '', alamat: '', no_hp: '', titik_koordinat: '', status: 'aktif' });
+  const [formData, setFormData] = useState({ no_rek: '', nama: '', alamat: '', no_hp: '', titik_koordinat: '', status: 'aktif', user_id: '' });
   const [submitting, setSubmitting] = useState(false);
   const [gettingLocation, setGettingLocation] = useState(false);
 
@@ -46,9 +51,16 @@ export const DataNasabah = () => {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [importRows, setImportRows] = useState([]);
   const [importFileName, setImportFileName] = useState('');
+  const [importUserId, setImportUserId] = useState('');
   const [importing, setImporting] = useState(false);
   const [fileError, setFileError] = useState('');
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (isManagerOrAdmin) {
+      fetchUsers();
+    }
+  }, [isManagerOrAdmin]);
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -60,12 +72,27 @@ export const DataNasabah = () => {
 
   useEffect(() => {
     fetchNasabah();
-  }, [page, limit, debouncedSearch]);
+  }, [page, limit, debouncedSearch, selectedUserId]);
+
+  const fetchUsers = async () => {
+    try {
+      const res = await request.get(API_ENDPOINTS.USERS.LIST, { limit: 100 });
+      if (res.success) {
+        setUserOptions(res.data || []);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   const fetchNasabah = async () => {
     setLoading(true);
     try {
-      const res = await request.get(API_ENDPOINTS.NASABAH.LIST, { page, limit, search: debouncedSearch });
+      const params = { page, limit, search: debouncedSearch };
+      if (isManagerOrAdmin && selectedUserId) {
+        params.user_id = selectedUserId;
+      }
+      const res = await request.get(API_ENDPOINTS.NASABAH.LIST, params);
       if (res.success) {
         setData(res.data || []);
         setTotalPages(res.pagination?.totalPages || 1);
@@ -96,7 +123,15 @@ export const DataNasabah = () => {
 
   const handleOpenCreate = () => {
     setEditingItem(null);
-    setFormData({ no_rek: `150.01.${Math.floor(100 + Math.random() * 900)}`, nama: '', alamat: '', no_hp: '', titik_koordinat: '', status: 'aktif' });
+    setFormData({
+      no_rek: `150.01.${Math.floor(100 + Math.random() * 900)}`,
+      nama: '',
+      alamat: '',
+      no_hp: '',
+      titik_koordinat: '',
+      status: 'aktif',
+      user_id: isManagerOrAdmin && selectedUserId && selectedUserId !== 'unassigned' ? selectedUserId : ''
+    });
     setIsModalOpen(true);
   };
 
@@ -108,7 +143,8 @@ export const DataNasabah = () => {
       alamat: item.alamat,
       no_hp: item.no_hp || '',
       titik_koordinat: item.titik_koordinat || '',
-      status: item.status || 'aktif'
+      status: item.status || 'aktif',
+      user_id: item.user_id ? String(item.user_id) : ''
     });
     setIsModalOpen(true);
   };
@@ -214,6 +250,27 @@ export const DataNasabah = () => {
     ), { duration: 6000, position: 'top-center' });
   };
 
+  const handleBatchAssign = async () => {
+    if (selectedIds.length === 0) return;
+    setAssigning(true);
+    try {
+      const res = await request.post(API_ENDPOINTS.NASABAH.ASSIGN_BATCH, {
+        ids: selectedIds,
+        user_id: assignUserId || null
+      });
+      if (res.success) {
+        toast.success(res.message || 'Marketing anggota diperbarui');
+        setSelectedIds([]);
+        setAssignUserId('');
+        fetchNasabah();
+      }
+    } catch (err) {
+      toast.error(err.message || 'Gagal menetapkan marketing');
+    } finally {
+      setAssigning(false);
+    }
+  };
+
   const handleDelete = (id, nama) => {
     toast((t) => (
       <div className="space-y-2">
@@ -251,6 +308,7 @@ export const DataNasabah = () => {
   const handleOpenImportModal = () => {
     setImportRows([]);
     setImportFileName('');
+    setImportUserId(isManagerOrAdmin && selectedUserId && selectedUserId !== 'unassigned' ? selectedUserId : '');
     setFileError('');
     if (fileInputRef.current) fileInputRef.current.value = '';
     setIsImportModalOpen(true);
@@ -363,6 +421,7 @@ export const DataNasabah = () => {
     const toastId = toast.loading(`Mengimport ${validRows.length} data anggota...`);
     try {
       const res = await request.post(API_ENDPOINTS.NASABAH.IMPORT_BATCH, {
+        user_id: isManagerOrAdmin ? (importUserId || null) : undefined,
         nasabahList: validRows.map(({ no_rek, nama, alamat, no_hp, titik_koordinat, status }) => ({
           no_rek,
           nama,
@@ -396,18 +455,66 @@ export const DataNasabah = () => {
     <div className="space-y-5">
       {/* Top Controls */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
-        <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-          <input
-            type="text"
-            placeholder="Cari Rekening, Nama, Alamat..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 text-xs rounded-xl border border-slate-200 focus:ring-2 focus:ring-sky-500 outline-none bg-slate-50"
-          />
+        <div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+            <input
+              type="text"
+              placeholder="Cari Rekening, Nama, Alamat..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-10 pr-4 py-2 text-xs rounded-xl border border-slate-200 focus:ring-2 focus:ring-sky-500 outline-none bg-slate-50"
+            />
+          </div>
+
+          {isManagerOrAdmin ? (
+            <select
+              value={selectedUserId}
+              onChange={(e) => {
+                setSelectedUserId(e.target.value);
+                setPage(1);
+              }}
+              className="w-full sm:w-auto px-3 py-2 text-xs rounded-xl border border-slate-200 focus:ring-2 focus:ring-sky-500 outline-none bg-slate-50 font-medium"
+            >
+              <option value="">-- Semua Marketing --</option>
+              <option value="unassigned">-- Belum Di-assign --</option>
+              {userOptions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.nama} ({u.jabatan || 'Marketing'})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="px-3 py-1.5 bg-sky-50 border border-sky-200 rounded-xl text-xs font-semibold text-sky-800 whitespace-nowrap">
+              Anggota: {user?.nama}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          {selectedIds.length > 0 && isManagerOrAdmin && (
+            <div className="flex items-center gap-1.5 bg-sky-50 border border-sky-200 px-2.5 py-1.5 rounded-xl">
+              <select
+                value={assignUserId}
+                onChange={(e) => setAssignUserId(e.target.value)}
+                className="text-xs bg-white border border-slate-200 rounded-lg px-2 py-1 outline-none"
+              >
+                <option value="">-- Pilih Marketing --</option>
+                {userOptions.map((u) => (
+                  <option key={u.id} value={u.id}>{u.nama}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleBatchAssign}
+                disabled={assigning}
+                className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold rounded-lg transition disabled:opacity-50"
+              >
+                {assigning ? 'Menyimpan...' : 'Tetapkan'}
+              </button>
+            </div>
+          )}
+
           {selectedIds.length > 0 && (
             <button
               onClick={handleBatchDelete}
@@ -461,6 +568,7 @@ export const DataNasabah = () => {
                   </th>
                   <th className="py-3 px-4">No. Rekening</th>
                   <th className="py-3 px-4">Nama Anggota</th>
+                  {isManagerOrAdmin && <th className="py-3 px-4">Marketing</th>}
                   <th className="py-3 px-4">Alamat</th>
                   <th className="py-3 px-4">No. HP</th>
                   <th className="py-3 px-4">Titik Koordinat</th>
@@ -483,6 +591,17 @@ export const DataNasabah = () => {
                     </td>
                     <td className="py-3 px-4 font-mono font-bold text-sky-700">{item.no_rek}</td>
                     <td className="py-3 px-4 font-bold text-slate-800">{item.nama}</td>
+                    {isManagerOrAdmin && (
+                      <td className="py-3 px-4 text-slate-600">
+                        {item.pegawai_nama ? (
+                          <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 font-semibold text-[11px] border border-sky-200">
+                            {item.pegawai_nama}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 italic text-[11px]">Belum di-assign</span>
+                        )}
+                      </td>
+                    )}
                     <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{item.alamat}</td>
                     <td className="py-3 px-4 font-mono text-slate-600">{item.no_hp || '-'}</td>
                     <td className="py-3 px-4">
@@ -559,6 +678,23 @@ export const DataNasabah = () => {
               required
             />
           </div>
+          {isManagerOrAdmin && (
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Marketing Pemilik Anggota</label>
+              <select
+                value={formData.user_id}
+                onChange={(e) => setFormData({ ...formData, user_id: e.target.value })}
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:ring-2 focus:ring-sky-500 outline-none bg-white font-medium"
+              >
+                <option value="">-- Belum Di-assign --</option>
+                {userOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.nama} ({u.jabatan || 'Marketing'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Nama Anggota</label>
             <input
@@ -685,6 +821,26 @@ export const DataNasabah = () => {
               <span>Unduh Template Excel</span>
             </button>
           </div>
+
+          {isManagerOrAdmin && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Tetapkan Hasil Import ke Marketing
+              </label>
+              <select
+                value={importUserId}
+                onChange={(e) => setImportUserId(e.target.value)}
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:ring-2 focus:ring-sky-500 outline-none bg-white font-medium"
+              >
+                <option value="">-- Tanpa Assign (Opsional) --</option>
+                {userOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.nama} ({u.jabatan || 'Marketing'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Upload Area */}
           <div className="border-2 border-dashed border-slate-200 hover:border-emerald-400 bg-slate-50/60 rounded-2xl p-6 text-center transition">

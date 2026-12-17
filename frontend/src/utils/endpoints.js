@@ -14,6 +14,7 @@ export const API_ENDPOINTS = {
     LIST: "/nasabah",
     CREATE: "/nasabah",
     IMPORT_BATCH: "/nasabah/import-batch",
+    ASSIGN_BATCH: "/nasabah/assign-batch",
     DELETE_BATCH: "/nasabah/delete-batch",
     UPDATE: (id) => `/nasabah/${id}`,
     DELETE: (id) => `/nasabah/${id}`,

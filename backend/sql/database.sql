@@ -20,13 +20,16 @@ CREATE TABLE IF NOT EXISTS `users` (
 -- 2. Tabel Nasabah / Anggota
 CREATE TABLE IF NOT EXISTS `nasabah` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `user_id` INT DEFAULT NULL,
   `no_rek` VARCHAR(50) NOT NULL UNIQUE,
   `nama` VARCHAR(100) NOT NULL,
   `alamat` TEXT NOT NULL,
   `no_hp` VARCHAR(20) DEFAULT NULL,
   `titik_koordinat` VARCHAR(255) DEFAULT NULL,
   `status` ENUM('aktif', 'nonaktif') DEFAULT 'aktif',
-  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_nasabah_user_id` (`user_id`),
+  FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 3. Tabel Transaksi Penarikan & Setoran (Slip)

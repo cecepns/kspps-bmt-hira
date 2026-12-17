@@ -42,6 +42,7 @@ const CABANG_OPTIONS = [
 ];
 
 export const TargetCanvasing = ({ user }) => {
+  const isStaff = user?.role === 'pegawai';
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -77,8 +78,10 @@ export const TargetCanvasing = ({ user }) => {
   }, [search]);
 
   useEffect(() => {
-    fetchUsers();
-  }, []);
+    if (!isStaff) {
+      fetchUsers();
+    }
+  }, [isStaff]);
 
   useEffect(() => {
     fetchData();
@@ -120,7 +123,7 @@ export const TargetCanvasing = ({ user }) => {
   const handleOpenCreate = () => {
     setEditingId(null);
     setFormData({
-      nama_marketing: '',
+      nama_marketing: isStaff ? (user?.nama || '') : '',
       cabang: 'Pusat',
       periode_bulan: `${tahun}-${String(bulan).padStart(2, '0')}-01`,
       target_nasabah: '',
@@ -490,7 +493,14 @@ export const TargetCanvasing = ({ user }) => {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Pilih / Nama Marketing <span className="text-rose-500">*</span>
               </label>
-              {userOptions.length > 0 ? (
+              {isStaff ? (
+                <input
+                  type="text"
+                  value={user?.nama || formData.nama_marketing}
+                  disabled
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-100 text-slate-700 font-semibold"
+                />
+              ) : userOptions.length > 0 ? (
                 <div className="space-y-1">
                   <select
                     value={formData.nama_marketing}

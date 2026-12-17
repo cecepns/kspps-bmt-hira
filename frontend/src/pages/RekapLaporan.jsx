@@ -7,7 +7,8 @@ import * as XLSX from 'xlsx';
 import { getTodayString, formatDateDisplay } from '../utils/date';
 import { DENOMINATION_LIST } from '../utils/pecahan';
 
-export const RekapLaporan = () => {
+export const RekapLaporan = ({ user }) => {
+  const isStaff = user?.role === 'pegawai';
   const [activeTab, setActiveTab] = useState('harian');
   const [tanggal, setTanggal] = useState(getTodayString());
   // Default range 7 hari terakhir untuk rekap mingguan
@@ -19,7 +20,7 @@ export const RekapLaporan = () => {
   const [tanggalSampai, setTanggalSampai] = useState(getTodayString());
   const [bulan, setBulan] = useState(new Date().getMonth() + 1);
   const [tahun, setTahun] = useState(new Date().getFullYear());
-  const [selectedUserId, setSelectedUserId] = useState('');
+  const [selectedUserId, setSelectedUserId] = useState(isStaff && user?.id ? String(user.id) : '');
   const [userOptions, setUserOptions] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -29,8 +30,10 @@ export const RekapLaporan = () => {
   const [rekapBulananData, setRekapBulananData] = useState(null);
 
   useEffect(() => {
-    fetchUsers();
-  }, []);
+    if (!isStaff) {
+      fetchUsers();
+    }
+  }, [isStaff]);
 
   useEffect(() => {
     if (activeTab === 'harian') {
@@ -335,21 +338,27 @@ export const RekapLaporan = () => {
 
         <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
           {/* Employee Filter */}
-          <div className="flex items-center gap-1.5">
-            <label className="text-xs font-semibold text-slate-600">Marketing:</label>
-            <select
-              value={selectedUserId}
-              onChange={(e) => setSelectedUserId(e.target.value)}
-              className="px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none bg-slate-50 font-medium"
-            >
-              <option value="">-- Semua Marketing --</option>
-              {userOptions.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.nama} ({u.jabatan || 'Marketing'})
-                </option>
-              ))}
-            </select>
-          </div>
+          {!isStaff ? (
+            <div className="flex items-center gap-1.5">
+              <label className="text-xs font-semibold text-slate-600">Marketing:</label>
+              <select
+                value={selectedUserId}
+                onChange={(e) => setSelectedUserId(e.target.value)}
+                className="px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none bg-slate-50 font-medium"
+              >
+                <option value="">-- Semua Marketing --</option>
+                {userOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.nama} ({u.jabatan || 'Marketing'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="px-3 py-1.5 bg-sky-50 border border-sky-200 rounded-xl text-xs font-semibold text-sky-800">
+              Marketing: {user?.nama}
+            </div>
+          )}
 
           {activeTab === 'harian' ? (
             <input
@@ -442,7 +451,7 @@ export const RekapLaporan = () => {
                 : 'LAPORAN REKAPITULASI BULANAN'}
             </h2>
             <p className="text-xs font-semibold text-slate-700 mt-0.5">
-              MARKETING: <span className="font-bold text-sky-800">{selectedUserObj ? selectedUserObj.nama : 'SEMUA MARKETING'}</span>
+              MARKETING: <span className="font-bold text-sky-800">{isStaff ? user?.nama : (selectedUserObj ? selectedUserObj.nama : 'SEMUA MARKETING')}</span>
             </p>
             <p className="text-xs font-medium text-slate-600">
               {activeTab === 'harian'

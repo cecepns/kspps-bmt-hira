@@ -63,17 +63,17 @@ export default function App() {
           <main className="p-4 sm:p-6 lg:p-8 flex-1">
             <Routes>
               <Route path="/" element={<Dashboard user={user} />} />
-              <Route path="/nasabah" element={<DataNasabah />} />
-              <Route path="/transaksi" element={<TransaksiSlip />} />
+              <Route path="/nasabah" element={<DataNasabah user={user} />} />
+              <Route path="/transaksi" element={<TransaksiSlip user={user} />} />
               <Route path="/collector" element={<Collector user={user} />} />
-              <Route path="/prospek" element={<DaftarProspek />} />
-              <Route path="/tidak-transaksi" element={<AnggotaKhusus type="tidak-transaksi" />} />
-              <Route path="/tidak-dikunjungi" element={<AnggotaKhusus type="tidak-dikunjungi" />} />
+              <Route path="/prospek" element={<DaftarProspek user={user} />} />
+              <Route path="/tidak-transaksi" element={<AnggotaKhusus type="tidak-transaksi" user={user} />} />
+              <Route path="/tidak-dikunjungi" element={<AnggotaKhusus type="tidak-dikunjungi" user={user} />} />
               <Route path="/target-canvasing" element={<TargetCanvasing user={user} />} />
-              <Route path="/survey-pembiayaan" element={<SurveyPembiayaan />} />
+              <Route path="/survey-pembiayaan" element={<SurveyPembiayaan user={user} />} />
               <Route path="/laporan-kas" element={<LaporanKas user={user} />} />
               <Route path="/pecahan" element={<KasDisetorPecahan user={user} />} />
-              <Route path="/rekap" element={<RekapLaporan />} />
+              <Route path="/rekap" element={<RekapLaporan user={user} />} />
               {user.role === 'admin' && (
                 <Route path="/pegawai" element={<ManajemenPegawai />} />
               )}
