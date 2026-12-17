@@ -4,6 +4,7 @@ import { request } from '../utils/request';
 import { API_ENDPOINTS } from '../utils/endpoints';
 import { Pagination } from '../components/Pagination';
 import { Modal } from '../components/Modal';
+import { MarketingSelect } from '../components/MarketingSelect';
 import toast from 'react-hot-toast';
 import { 
   Plus, 
@@ -31,18 +32,18 @@ export const DataNasabah = ({ user }) => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [selectedUserId, setSelectedUserId] = useState('');
-  const [userOptions, setUserOptions] = useState([]);
+  const [selectedUserOption, setSelectedUserOption] = useState(null);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [totalPages, setTotalPages] = useState(1);
   const [selectedIds, setSelectedIds] = useState([]);
-  const [assignUserId, setAssignUserId] = useState('');
+  const [assignUserOption, setAssignUserOption] = useState(null);
   const [assigning, setAssigning] = useState(false);
 
   // Modal Create/Edit State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
+  const [selectedFormMarketing, setSelectedFormMarketing] = useState(null);
   const [formData, setFormData] = useState({ no_rek: '', nama: '', alamat: '', no_hp: '', titik_koordinat: '', status: 'aktif', user_id: '' });
   const [submitting, setSubmitting] = useState(false);
   const [gettingLocation, setGettingLocation] = useState(false);
@@ -51,16 +52,12 @@ export const DataNasabah = ({ user }) => {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [importRows, setImportRows] = useState([]);
   const [importFileName, setImportFileName] = useState('');
-  const [importUserId, setImportUserId] = useState('');
+  const [selectedImportMarketing, setSelectedImportMarketing] = useState(null);
   const [importing, setImporting] = useState(false);
   const [fileError, setFileError] = useState('');
   const fileInputRef = useRef(null);
 
-  useEffect(() => {
-    if (isManagerOrAdmin) {
-      fetchUsers();
-    }
-  }, [isManagerOrAdmin]);
+  const selectedUserId = selectedUserOption?.value || '';
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -73,17 +70,6 @@ export const DataNasabah = ({ user }) => {
   useEffect(() => {
     fetchNasabah();
   }, [page, limit, debouncedSearch, selectedUserId]);
-
-  const fetchUsers = async () => {
-    try {
-      const res = await request.get(API_ENDPOINTS.USERS.LIST, { limit: 100 });
-      if (res.success) {
-        setUserOptions(res.data || []);
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  };
 
   const fetchNasabah = async () => {
     setLoading(true);
@@ -123,6 +109,10 @@ export const DataNasabah = ({ user }) => {
 
   const handleOpenCreate = () => {
     setEditingItem(null);
+    const defaultOpt = isManagerOrAdmin && selectedUserOption && selectedUserOption.value !== 'unassigned'
+      ? selectedUserOption
+      : null;
+    setSelectedFormMarketing(defaultOpt);
     setFormData({
       no_rek: `150.01.${Math.floor(100 + Math.random() * 900)}`,
       nama: '',
@@ -130,13 +120,18 @@ export const DataNasabah = ({ user }) => {
       no_hp: '',
       titik_koordinat: '',
       status: 'aktif',
-      user_id: isManagerOrAdmin && selectedUserId && selectedUserId !== 'unassigned' ? selectedUserId : ''
+      user_id: defaultOpt ? defaultOpt.value : ''
     });
     setIsModalOpen(true);
   };
 
   const handleOpenEdit = (item) => {
     setEditingItem(item);
+    setSelectedFormMarketing(
+      item.user_id
+        ? { value: String(item.user_id), label: item.pegawai_nama || `Marketing #${item.user_id}` }
+        : null
+    );
     setFormData({
       no_rek: item.no_rek,
       nama: item.nama,
@@ -256,12 +251,12 @@ export const DataNasabah = ({ user }) => {
     try {
       const res = await request.post(API_ENDPOINTS.NASABAH.ASSIGN_BATCH, {
         ids: selectedIds,
-        user_id: assignUserId || null
+        user_id: assignUserOption?.value || null
       });
       if (res.success) {
         toast.success(res.message || 'Marketing anggota diperbarui');
         setSelectedIds([]);
-        setAssignUserId('');
+        setAssignUserOption(null);
         fetchNasabah();
       }
     } catch (err) {
@@ -308,7 +303,11 @@ export const DataNasabah = ({ user }) => {
   const handleOpenImportModal = () => {
     setImportRows([]);
     setImportFileName('');
-    setImportUserId(isManagerOrAdmin && selectedUserId && selectedUserId !== 'unassigned' ? selectedUserId : '');
+    setSelectedImportMarketing(
+      isManagerOrAdmin && selectedUserOption && selectedUserOption.value !== 'unassigned'
+        ? selectedUserOption
+        : null
+    );
     setFileError('');
     if (fileInputRef.current) fileInputRef.current.value = '';
     setIsImportModalOpen(true);
@@ -421,7 +420,7 @@ export const DataNasabah = ({ user }) => {
     const toastId = toast.loading(`Mengimport ${validRows.length} data anggota...`);
     try {
       const res = await request.post(API_ENDPOINTS.NASABAH.IMPORT_BATCH, {
-        user_id: isManagerOrAdmin ? (importUserId || null) : undefined,
+        user_id: isManagerOrAdmin ? (selectedImportMarketing?.value || null) : undefined,
         nasabahList: validRows.map(({ no_rek, nama, alamat, no_hp, titik_koordinat, status }) => ({
           no_rek,
           nama,
@@ -468,22 +467,16 @@ export const DataNasabah = ({ user }) => {
           </div>
 
           {isManagerOrAdmin ? (
-            <select
-              value={selectedUserId}
-              onChange={(e) => {
-                setSelectedUserId(e.target.value);
+            <MarketingSelect
+              value={selectedUserOption}
+              onChange={(opt) => {
+                setSelectedUserOption(opt);
                 setPage(1);
               }}
-              className="w-full sm:w-auto px-3 py-2 text-xs rounded-xl border border-slate-200 focus:ring-2 focus:ring-sky-500 outline-none bg-slate-50 font-medium"
-            >
-              <option value="">-- Semua Marketing --</option>
-              <option value="unassigned">-- Belum Di-assign --</option>
-              {userOptions.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.nama} ({u.jabatan || 'Marketing'})
-                </option>
-              ))}
-            </select>
+              placeholder="-- Semua Marketing --"
+              extraOptions={[{ value: 'unassigned', label: '-- Belum Di-assign --' }]}
+              className="w-full sm:w-64"
+            />
           ) : (
             <div className="px-3 py-1.5 bg-sky-50 border border-sky-200 rounded-xl text-xs font-semibold text-sky-800 whitespace-nowrap">
               Anggota: {user?.nama}
@@ -494,21 +487,17 @@ export const DataNasabah = ({ user }) => {
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           {selectedIds.length > 0 && isManagerOrAdmin && (
             <div className="flex items-center gap-1.5 bg-sky-50 border border-sky-200 px-2.5 py-1.5 rounded-xl">
-              <select
-                value={assignUserId}
-                onChange={(e) => setAssignUserId(e.target.value)}
-                className="text-xs bg-white border border-slate-200 rounded-lg px-2 py-1 outline-none"
-              >
-                <option value="">-- Pilih Marketing --</option>
-                {userOptions.map((u) => (
-                  <option key={u.id} value={u.id}>{u.nama}</option>
-                ))}
-              </select>
+              <MarketingSelect
+                value={assignUserOption}
+                onChange={setAssignUserOption}
+                placeholder="Pilih Marketing..."
+                className="w-48"
+              />
               <button
                 type="button"
                 onClick={handleBatchAssign}
                 disabled={assigning}
-                className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold rounded-lg transition disabled:opacity-50"
+                className="px-2.5 py-2 bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold rounded-lg transition disabled:opacity-50"
               >
                 {assigning ? 'Menyimpan...' : 'Tetapkan'}
               </button>
@@ -681,18 +670,14 @@ export const DataNasabah = ({ user }) => {
           {isManagerOrAdmin && (
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Marketing Pemilik Anggota</label>
-              <select
-                value={formData.user_id}
-                onChange={(e) => setFormData({ ...formData, user_id: e.target.value })}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:ring-2 focus:ring-sky-500 outline-none bg-white font-medium"
-              >
-                <option value="">-- Belum Di-assign --</option>
-                {userOptions.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.nama} ({u.jabatan || 'Marketing'})
-                  </option>
-                ))}
-              </select>
+              <MarketingSelect
+                value={selectedFormMarketing}
+                onChange={(opt) => {
+                  setSelectedFormMarketing(opt);
+                  setFormData({ ...formData, user_id: opt ? opt.value : '' });
+                }}
+                placeholder="Ketik nama marketing (opsional)..."
+              />
             </div>
           )}
           <div>
@@ -827,18 +812,11 @@ export const DataNasabah = ({ user }) => {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Tetapkan Hasil Import ke Marketing
               </label>
-              <select
-                value={importUserId}
-                onChange={(e) => setImportUserId(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:ring-2 focus:ring-sky-500 outline-none bg-white font-medium"
-              >
-                <option value="">-- Tanpa Assign (Opsional) --</option>
-                {userOptions.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.nama} ({u.jabatan || 'Marketing'})
-                  </option>
-                ))}
-              </select>
+              <MarketingSelect
+                value={selectedImportMarketing}
+                onChange={setSelectedImportMarketing}
+                placeholder="Ketik nama marketing (opsional)..."
+              />
             </div>
           )}
 
